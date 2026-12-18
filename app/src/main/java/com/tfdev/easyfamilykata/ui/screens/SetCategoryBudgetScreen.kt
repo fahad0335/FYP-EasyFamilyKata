@@ -1,7 +1,5 @@
 package com.tfdev.easyfamilykata.ui.screens
 
-import android.util.Log
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -21,12 +19,8 @@ import kotlinx.coroutines.launch
 import com.tfdev.easyfamilykata.network.ApiClient
 import com.tfdev.easyfamilykata.network.CategoryBudget
 import com.tfdev.easyfamilykata.network.CategoryBudgetRequest
-import androidx.navigation.NavController
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import com.google.gson.Gson
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.edit
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tfdev.easyfamilykata.AppViewModel
 
@@ -35,27 +29,27 @@ import com.tfdev.easyfamilykata.AppViewModel
 fun SetCategoryBudgetScreen(
     onFinished: () -> Unit, // This will be used to navigate to the Dashboard
     onBackToLogin: () -> Unit, // In case the user wants to go back to login
-    navController: NavController? = null // optional NavController so the back arrow can navigate to Menu
+    onBack: () -> Unit = onBackToLogin,
+    appViewModel: AppViewModel = viewModel()
 ) {
-    // For each category, we will store the budget entered by the user
-    var groceriesBudget by remember { mutableStateOf("") }
-    var foodBudget by remember { mutableStateOf("") }
-    var transportBudget by remember { mutableStateOf("") }
-    var healthBudget by remember { mutableStateOf("") }
-    var giftsBudget by remember { mutableStateOf("") }
-    var rentBudget by remember { mutableStateOf("") }
-    var utilitiesBudget by remember { mutableStateOf("") }
-    var entertainmentBudget by remember { mutableStateOf("") }
-    var educationBudget by remember { mutableStateOf("") }
-    var insuranceBudget by remember { mutableStateOf("") }
+    fun initialBudget(name: String) = appViewModel.categoryBudgetsFromApi.value
+        .firstOrNull { it.name.equals(name, ignoreCase = true) }?.budget?.toString() ?: "0"
+    var groceriesBudget by remember { mutableStateOf(initialBudget("Groceries")) }
+    var foodBudget by remember { mutableStateOf(initialBudget("Food")) }
+    var transportBudget by remember { mutableStateOf(initialBudget("Transport")) }
+    var healthBudget by remember { mutableStateOf(initialBudget("Health")) }
+    var giftsBudget by remember { mutableStateOf(initialBudget("Gifts")) }
+    var rentBudget by remember { mutableStateOf(initialBudget("Rent")) }
+    var utilitiesBudget by remember { mutableStateOf(initialBudget("Utilities")) }
+    var entertainmentBudget by remember { mutableStateOf(initialBudget("Entertainment")) }
+    var educationBudget by remember { mutableStateOf(initialBudget("Education")) }
+    var insuranceBudget by remember { mutableStateOf(initialBudget("Insurance")) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var infoMessage by remember { mutableStateOf("") }
 
     val coroutineScope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val appViewModel: AppViewModel = viewModel()
 
     Scaffold(
         topBar = {
@@ -68,18 +62,7 @@ fun SetCategoryBudgetScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
-                        // navigate to menu when available
-                        navController?.let { nav ->
-                            try {
-                                nav.navigate("menu") {
-                                    popUpTo(nav.graph.startDestinationId) { inclusive = false }
-                                }
-                            } catch (_: Exception) {
-                                try {
-                                    nav.popBackStack()
-                                } catch (_: Exception) { /* ignore */ }
-                            }
-                        }
+                        onBack()
                     }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -217,22 +200,22 @@ fun SetCategoryBudgetScreen(
                 Button(
                     onClick = {
                         // Validate input before sending
-                        val groceriesBudgetValue = groceriesBudget.toDoubleOrNull()
-                        val foodBudgetValue = foodBudget.toDoubleOrNull()
-                        val transportBudgetValue = transportBudget.toDoubleOrNull()
-                        val healthBudgetValue = healthBudget.toDoubleOrNull()
-                        val giftsBudgetValue = giftsBudget.toDoubleOrNull()
-                        val rentBudgetValue = rentBudget.toDoubleOrNull()
-                        val utilitiesBudgetValue = utilitiesBudget.toDoubleOrNull()
-                        val entertainmentBudgetValue = entertainmentBudget.toDoubleOrNull()
-                        val educationBudgetValue = educationBudget.toDoubleOrNull()
-                        val insuranceBudgetValue = insuranceBudget.toDoubleOrNull()
+                        val groceriesBudgetValue = groceriesBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
+                        val foodBudgetValue = foodBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
+                        val transportBudgetValue = transportBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
+                        val healthBudgetValue = healthBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
+                        val giftsBudgetValue = giftsBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
+                        val rentBudgetValue = rentBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
+                        val utilitiesBudgetValue = utilitiesBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
+                        val entertainmentBudgetValue = entertainmentBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
+                        val educationBudgetValue = educationBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
+                        val insuranceBudgetValue = insuranceBudget.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
 
                         when {
                             groceriesBudgetValue == null || foodBudgetValue == null || transportBudgetValue == null ||
                                     healthBudgetValue == null || giftsBudgetValue == null || rentBudgetValue == null ||
                                     utilitiesBudgetValue == null || entertainmentBudgetValue == null || educationBudgetValue == null || insuranceBudgetValue == null -> {
-                                errorMessage = "Please enter valid budgets for all categories."
+                                errorMessage = "Enter a non-negative whole rupee amount for every category."
                             }
                             else -> {
                                 errorMessage = ""
@@ -249,14 +232,6 @@ fun SetCategoryBudgetScreen(
 
                                 coroutineScope.launch {
                                     try {
-                                        val token = UserSession.token
-                                        if (token.isNullOrBlank()) {
-                                            errorMessage = "Session expired. Please log in again."
-                                            isLoading = false
-                                            onBackToLogin()
-                                            return@launch
-                                        }
-
                                         // Create a list of CategoryBudget objects with the correct structure
                                         val categories = listOf(
                                             CategoryBudget("Groceries", groceriesBudgetValue),
@@ -271,40 +246,12 @@ fun SetCategoryBudgetScreen(
                                             CategoryBudget("Insurance", insuranceBudgetValue)
                                         )
 
-                                        // Before sending, verify token is still valid by calling users/me
-                                        try {
-                                            val verifyResp = ApiClient.authApi.getCurrentUser("Bearer $token")
-                                            if (!verifyResp.isSuccessful) {
-                                                Log.e("SET_CAT_BUDGET", "Token verify failed: ${verifyResp.code()} ${verifyResp.errorBody()?.string()}")
-                                                try {
-                                                    val prefs = context.getSharedPreferences("famfin_prefs", Context.MODE_PRIVATE)
-                                                    prefs.edit { clear() }
-                                                } catch (_: Exception) { }
-                                                UserSession.clear()
-                                                errorMessage = "Session expired. Please log in again."
-                                                isLoading = false
-                                                onBackToLogin()
-                                                return@launch
-                                            }
-                                        } catch (e: Exception) {
-                                            Log.e("SET_CAT_BUDGET", "Token verify exception", e)
-                                            // network issue — continue to attempt save; will fail and be handled below
-                                        }
-
                                         // Determine month/year from shared AppViewModel (set on family setup) or fallback to current date
                                         val monthToUse = appViewModel.currentMonth.value ?: (java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1)
                                         val yearToUse = appViewModel.currentYear.value ?: java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
 
                                         // Create the request body for the API call (include month/year)
                                         val categoryBudgetRequest = CategoryBudgetRequest(budgets = categories, month = monthToUse, year = yearToUse)
-
-                                        // Log request payload and token (mask token for safety)
-                                        val tokenToUse = token
-                                        try {
-                                            val masked = if (tokenToUse.length > 8) "Bearer ***${tokenToUse.takeLast(8)}" else "Bearer ***"
-                                            val reqJsonPreview = try { Gson().toJson(categoryBudgetRequest) } catch (_: Exception) { "" }
-                                            Log.d("SET_CAT_BUDGET", "Request -> $reqJsonPreview token=$masked")
-                                        } catch (_: Exception) { }
 
                                         // Make the API call to update category budgets
                                         val response = ApiClient.authApi.setCategoryBudgets(
@@ -314,16 +261,9 @@ fun SetCategoryBudgetScreen(
 
                                         if (!response.isSuccessful) {
                                             val code = response.code()
-                                            val errBody = try { response.errorBody()?.string() ?: "" } catch (_: Exception) { "" }
-                                            Log.e("SET_CAT_BUDGET", "Failed to save budgets. HTTP $code body=$errBody")
+                                            val errBody = response.message()
 
                                             if (code == 401) {
-                                                // Session expired — clear saved prefs and in-memory session, send user to login
-                                                try {
-                                                    val prefs = context.getSharedPreferences("famfin_prefs", Context.MODE_PRIVATE)
-                                                    prefs.edit { clear() }
-                                                } catch (_: Exception) { }
-                                                UserSession.clear()
                                                 errorMessage = "Session expired. Please log in again."
                                                 isLoading = false
                                                 onBackToLogin()
@@ -340,7 +280,6 @@ fun SetCategoryBudgetScreen(
                                         if (body == null || !body.status) {
                                             // Server returned a structured failure
                                             val serverMsg = body?.message ?: "Failed to save category budgets."
-                                            Log.e("SET_CAT_BUDGET", "API returned failure: $serverMsg")
                                             errorMessage = serverMsg
                                             isLoading = false
                                             return@launch
@@ -351,22 +290,9 @@ fun SetCategoryBudgetScreen(
                                         infoMessage = "Category budgets saved successfully."
                                         onFinished() // Notify caller
 
-                                        // Also navigate to Dashboard when NavController is available
-                                        navController?.let { nav ->
-                                            try {
-                                                nav.navigate("dashboard") {
-                                                    popUpTo(nav.graph.startDestinationId) { inclusive = false }
-                                                }
-                                            } catch (_: Exception) {
-                                                try {
-                                                    nav.popBackStack()
-                                                } catch (_: Exception) { /* ignore */ }
-                                            }
-                                        }
-
                                     } catch (e: Exception) {
                                         e.printStackTrace()
-                                        errorMessage = "Network error. Please try again."
+                                        errorMessage = "Could not save on this phone. Please try again."
                                         isLoading = false
                                     }
                                 }

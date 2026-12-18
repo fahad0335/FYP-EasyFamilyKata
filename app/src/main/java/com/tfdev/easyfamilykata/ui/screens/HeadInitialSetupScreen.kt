@@ -2,7 +2,6 @@
 
 package com.tfdev.easyfamilykata.ui.screens
 
-import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,10 +21,8 @@ import com.tfdev.easyfamilykata.network.MonthlySetupRequest
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.navigation.NavController
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import com.google.gson.Gson
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tfdev.easyfamilykata.AppViewModel
 
@@ -34,16 +31,18 @@ import com.tfdev.easyfamilykata.AppViewModel
 fun HeadInitialSetupScreen(
     onFinished: (Int, Int, Int, String) -> Unit,
     showFamilyInputs: Boolean = true,
-    navController: NavController? = null,
-    navReturnRoute: String = "dashboard"
+    onBack: () -> Unit,
+    onSkip: (() -> Unit)? = null,
+    appViewModel: AppViewModel = viewModel()
 ) {
-    var totalIncomeText by remember { mutableStateOf("") }
-    var totalBalanceText by remember { mutableStateOf("") }
-    var totalMembersText by remember { mutableStateOf("") }
-
-    var monthlyBudgetText by remember { mutableStateOf("") }
-    var yearText by remember { mutableStateOf("") }
-    var monthText by remember { mutableStateOf("") }
+    val today = remember { java.util.Calendar.getInstance() }
+    fun initialAmount(amount: Double) = if (showFamilyInputs) "" else amount.toInt().toString()
+    var totalIncomeText by remember { mutableStateOf(initialAmount(appViewModel.totalIncome.value)) }
+    var totalBalanceText by remember { mutableStateOf(initialAmount(appViewModel.totalBalance.value)) }
+    var totalMembersText by remember { mutableStateOf("0") }
+    var monthlyBudgetText by remember { mutableStateOf(initialAmount(appViewModel.monthlyBudget.value)) }
+    var yearText by remember { mutableStateOf((appViewModel.currentYear.value ?: today.get(java.util.Calendar.YEAR)).toString()) }
+    var monthText by remember { mutableStateOf((appViewModel.currentMonth.value ?: (today.get(java.util.Calendar.MONTH) + 1)).toString()) }
 
     var membersRaw by remember { mutableStateOf("") }
 
@@ -52,7 +51,6 @@ fun HeadInitialSetupScreen(
     var infoMessage by remember { mutableStateOf("") }
 
     val coroutineScope = rememberCoroutineScope()
-    val appViewModel: AppViewModel = viewModel()
     val scrollState = rememberScrollState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -66,15 +64,7 @@ fun HeadInitialSetupScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
-                        navController?.let { nav ->
-                            try {
-                                nav.navigate(navReturnRoute) {
-                                    popUpTo(nav.graph.startDestinationId) { inclusive = false }
-                                }
-                            } catch (_: Exception) {
-                                try { nav.popBackStack() } catch (_: Exception) { }
-                            }
-                        }
+                        onBack()
                     }) {
                         Icon(
                             imageVector = Icons.Filled.ArrowBack,
@@ -339,6 +329,9 @@ fun HeadInitialSetupScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                if (onSkip != null) {
+                    TextButton(onClick = onSkip, enabled = !isLoading) { Text("Skip for now") }
+                }
                 Button(
                     onClick = {
                         val incomeInt = totalIncomeText.toIntOrNull() ?: -1
@@ -351,6 +344,7 @@ fun HeadInitialSetupScreen(
                         // Validation
                         if (isMonthlyOnly) {
                             when {
+                                balanceInt < 0 -> { errorMessage = "Please enter a valid opening balance."; return@Button }
                                 incomeInt < 0 -> { errorMessage = "Please enter a valid monthly income."; return@Button }
                                 monthlyBudgetInt <= 0 -> { errorMessage = "Please enter a valid monthly budget."; return@Button }
                                 yearInt !in 2000..2100 -> { errorMessage = "Please enter a valid year (e.g. 2025)."; return@Button }
@@ -362,10 +356,13 @@ fun HeadInitialSetupScreen(
                                 incomeInt < 0 -> { errorMessage = "Please enter a valid total income."; return@Button }
                                 balanceInt < 0 -> { errorMessage = "Please enter a valid total balance."; return@Button }
                                 monthlyBudgetInt <= 0 -> { errorMessage = "Please enter a valid monthly budget."; return@Button }
-                                showFamilyInputs && membersCount <= 0 -> { errorMessage = "Please enter a valid number of family members."; return@Button }
+                                showFamilyInputs && membersCount < 0 -> { errorMessage = "Please enter a valid number of family members."; return@Button }
                                 yearInt !in 2000..2100 -> { errorMessage = "Please enter a valid year (e.g. 2025)."; return@Button }
                                 monthInt !in 1..12 -> { errorMessage = "Please enter a valid month between 1 and 12."; return@Button }
-                                showFamilyInputs && membersRaw.isBlank() -> { errorMessage = "Please enter at least one member name."; return@Button }
+                                showFamilyInputs && membersRaw.split(",").count { it.isNotBlank() } != membersCount -> {
+                                    errorMessage = "Enter one name for each member, separated by commas, or use 0 for now."
+                                    return@Button
+                                }
                                 else -> { errorMessage = ""; infoMessage = ""; isLoading = true }
                             }
                         }
@@ -395,16 +392,12 @@ fun HeadInitialSetupScreen(
                                         members = membersList
                                     )
 
-                                    val requestJson = Gson().toJson(requestObj)
-                                    Log.d("FAM_SETUP", "Request JSON -> $requestJson")
-
                                     val response = ApiClient.authApi.familySetup(authHeader = "Bearer $token", request = requestObj)
 
                                     if (!response.isSuccessful) {
                                         val code = response.code()
-                                        val errBody = try { response.errorBody()?.string() ?: "" } catch (_: Exception) { "" }
-                                        Log.e("FAM_SETUP", "familySetup failed HTTP $code body=$errBody")
-                                        val msg = "Failed to save family info. HTTP $code. ${if (errBody.isNotBlank()) errBody else ""}"
+                                        val errBody = response.message()
+                                        val msg = errBody.ifBlank { "Could not save family info." }
                                         errorMessage = msg
                                         isLoading = false
                                         snackbarHostState.showSnackbar(msg)
@@ -435,15 +428,6 @@ fun HeadInitialSetupScreen(
                                         membersList.joinToString(", ")
                                     )
 
-                                    navController?.let { nav ->
-                                        try {
-                                            nav.navigate(navReturnRoute) {
-                                                popUpTo(nav.graph.startDestinationId) { inclusive = false }
-                                            }
-                                        } catch (_: Exception) { }
-                                    }
-
-                                    snackbarHostState.showSnackbar("Family info saved")
 
                                 } else {
                                     // MONTHLY SETUP flow for existing families
@@ -456,16 +440,12 @@ fun HeadInitialSetupScreen(
                                         monthly_budget = monthlyBudgetInt.coerceAtLeast(0)
                                     )
 
-                                    val reqJson = Gson().toJson(monthlyReq)
-                                    Log.d("FAM_SETUP", "Monthly Request -> $reqJson")
-
                                     val response = ApiClient.authApi.monthlySetup(authHeader = "Bearer $token", request = monthlyReq)
 
                                     if (!response.isSuccessful) {
                                         val code = response.code()
-                                        val errBody = try { response.errorBody()?.string() ?: "" } catch (_: Exception) { "" }
-                                        Log.e("FAM_SETUP", "monthlySetup failed HTTP $code body=$errBody")
-                                        val msg = "Failed to save monthly setup. HTTP $code. ${if (errBody.isNotBlank()) errBody else ""}"
+                                        val errBody = response.message()
+                                        val msg = errBody.ifBlank { "Could not save monthly setup." }
                                         errorMessage = msg
                                         isLoading = false
                                         snackbarHostState.showSnackbar(msg)
@@ -496,19 +476,10 @@ fun HeadInitialSetupScreen(
                                         ""
                                     )
 
-                                    navController?.let { nav ->
-                                        try {
-                                            nav.navigate(navReturnRoute) {
-                                                popUpTo(nav.graph.startDestinationId) { inclusive = false }
-                                            }
-                                        } catch (_: Exception) { }
-                                    }
-
-                                    snackbarHostState.showSnackbar("Monthly setup saved")
                                 }
                             } catch (e: Exception) {
                                 e.printStackTrace()
-                                errorMessage = "Network error. Please try again."
+                                errorMessage = "Could not save on this phone. Please try again."
                                 isLoading = false
                                 snackbarHostState.showSnackbar(errorMessage)
                             }

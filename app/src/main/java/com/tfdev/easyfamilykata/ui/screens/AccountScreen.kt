@@ -60,6 +60,10 @@ fun AccountScreen(
                 color = Color(0xFF1F2937)
             )
 
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(UserSession.fullName.orEmpty(), fontWeight = FontWeight.SemiBold)
+            Text(UserSession.email.orEmpty())
+            Text("Family head · Saved on this phone")
             Spacer(modifier = Modifier.height(24.dp))
 
             Button(

@@ -1,5 +1,8 @@
 package com.tfdev.easyfamilykata.ui.screens
 
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import com.tfdev.easyfamilykata.network.LoginResponse
 import android.util.Patterns
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -51,7 +54,18 @@ fun SignupScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
-    var infoMessage by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    var created by remember { mutableStateOf<LoginResponse?>(null) }
+    created?.let { result ->
+        RecoveryCodeDialog(checkNotNull(result.recoveryCode), result.user.family_code, result.pendingApproval) {
+            if (result.pendingApproval) {
+                onNavigateToLogin()
+            } else if (UserSession.start(result.user, result.token)) {
+                UserSession.persist(context)
+                if (UserSession.role == "head") onNavigateToDashboard() else onNavigateToMemberCategorySetup()
+            }
+        }
+    }
 
     // 🔵 Role selection: "head" or "member"
     var selectedRole by remember { mutableStateOf<String?>(null) }
@@ -72,16 +86,18 @@ fun SignupScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(scrollState)   // 👈 make content scrollable
+                .safeDrawingPadding()
+                .imePadding()
+                .verticalScroll(scrollState)
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(100.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             // Logo
             Image(
                 painter = painterResource(id = R.drawable.app_splash),
-                contentDescription = "FamFin AI logo",
+                contentDescription = "EasyFamilyKata logo",
                 modifier = Modifier.size(80.dp)
             )
 
@@ -239,7 +255,7 @@ fun SignupScreen(
                     value = familyCodeInput,
                     onValueChange = { familyCodeInput = it.uppercase() },
                     label = { Text("Family Code") },
-                    placeholder = { Text("Enter code from your Family Head") },
+                    placeholder = { Text("From the Family tab on this phone") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(65.dp),
@@ -251,7 +267,7 @@ fun SignupScreen(
 
             // Terms and Conditions
             Text(
-                text = "By continuing, you agree to FamFin AI's Terms and Conditions & Privacy Policy.",
+                text = "Your account and expenses stay on this phone. Use a new password. Deleting app data removes all local accounts.",
                 fontSize = 12.sp,
                 color = Color.Gray,
                 textAlign = TextAlign.Center,
@@ -259,18 +275,6 @@ fun SignupScreen(
             )
 
             Spacer(modifier = Modifier.height(24.dp))
-
-            // Info message (success / info)
-            if (infoMessage.isNotEmpty()) {
-                Text(
-                    text = infoMessage,
-                    color = Color(0xFF059669),
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-            }
 
             // Error Message
             if (errorMessage.isNotEmpty()) {
@@ -317,16 +321,15 @@ fun SignupScreen(
                         }
                         else -> {
                             errorMessage = ""
-                            infoMessage = ""
                             isLoading = true
 
                             val codeForMember = familyCodeInput.trim().uppercase()
-                            val trimmedName = trimmedName
+                            val roleToCreate = selectedRole
                             val trimmedEmailFinal = trimmedEmail
 
                             coroutineScope.launch {
                                 try {
-                                    val response = if (selectedRole == "head") {
+                                    val response = if (roleToCreate == "head") {
                                         // 👨‍👩‍👧 Head signup: POST /auth/signup/head
                                         ApiClient.authApi.signupHead(
                                             SignupHeadRequest(
@@ -348,7 +351,7 @@ fun SignupScreen(
                                     }
 
                                     if (!response.isSuccessful) {
-                                        errorMessage = "Signup failed. Please try again."
+                                        errorMessage = response.message()
                                         isLoading = false
                                         return@launch
                                     }
@@ -360,33 +363,15 @@ fun SignupScreen(
                                         return@launch
                                     }
 
-                                    // ✅ Success — save user + token in session
-                                    val user = body.user
-                                    val backendRole = user.role.lowercase()
-
-                                    UserSession.role = backendRole
-                                    UserSession.userId = user.id.toString()
-                                    UserSession.email = user.email
-                                    UserSession.fullName = trimmedName
-                                    UserSession.familyCode = user.family_code
-                                    UserSession.token = body.token
-
+                                    password = ""
+                                    retypePassword = ""
+                                    passwordVisible = false
+                                    retypePasswordVisible = false
+                                    created = body
                                     isLoading = false
-
-                                    if (backendRole == "head") {
-                                        // Optional: show family code somewhere later
-                                        // user.family_code contains real code from backend
-                                        onNavigateToDashboard()
-                                    } else {
-                                        // For member: go back to login after successful signup
-                                        infoMessage = "Signup successful. Please log in."
-                                        //onNavigateToLogin()
-                                        onNavigateToMemberCategorySetup()
-
-                                    }
                                 } catch (e: Exception) {
                                     e.printStackTrace()
-                                    errorMessage = "Network error. Please try again."
+                                    errorMessage = "Could not create this account on the phone. Please try again."
                                     isLoading = false
                                 }
                             }
@@ -394,7 +379,7 @@ fun SignupScreen(
 
                     }
                 },
-                modifier = Modifier
+                modifier = Modifier.testTag("create-account")
                     .fillMaxWidth()
                     .height(56.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -429,7 +414,7 @@ fun SignupScreen(
                     fontSize = 14.sp,
                     color = Color.Gray
                 )
-                TextButton(onClick = onNavigateToLogin) {
+                TextButton(onClick = onNavigateToLogin, enabled = !isLoading) {
                     Text(
                         text = "Log in",
                         fontSize = 14.sp,
@@ -464,12 +449,3 @@ fun SignupRoleButton(title: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-// ===========================================================
-// SMALL HELPER FOR FAMILY CODE
-// ===========================================================
-fun generateFamilyCode(): String {
-    val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    return (1..6)
-        .map { chars.random() }
-        .joinToString("")
-}

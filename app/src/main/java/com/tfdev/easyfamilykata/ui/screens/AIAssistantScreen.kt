@@ -53,24 +53,8 @@ fun AIAssistantScreen(
     // Observe ViewModel state
     val messages by chatViewModel.messages.collectAsState()
     val isAiTyping by chatViewModel.isTyping.collectAsState()
-    val isConnected by chatViewModel.isConnected.collectAsState()
-    val error by chatViewModel.error.collectAsState()
-
     val inputState = rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
-
-    // Connect when screen appears and disconnect when disposed
-    LaunchedEffect(Unit) {
-        chatViewModel.connect()
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            chatViewModel.disconnect()
-        }
-    }
-
     // Auto-scroll when messages change
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -89,15 +73,15 @@ fun AIAssistantScreen(
                 title = {
                     Column {
                         Text(
-                            text = "FamFin AI Assistant",
+                            text = "Offline budget helper",
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
                             color = Color.White
                         )
                         Text(
-                            text = if (isConnected) "Connected" else "Connecting...",
+                            text = "Calculations from this phone",
                             fontSize = 12.sp,
-                            color = if (isConnected) Color(0xFF1F8A3A) else Color.LightGray
+                            color = Color.White
                         )
                     }
                 },
@@ -128,13 +112,6 @@ fun AIAssistantScreen(
 
             HorizontalDivider(thickness = 0.5.dp, color = Color.LightGray.copy(alpha = 0.5f))
 
-            // Error banner / snackbar
-            if (!error.isNullOrBlank()) {
-                LaunchedEffect(error) {
-                    snackbarHostState.showSnackbar(error ?: "")
-                }
-            }
-
             // --- Chat Content ---
             Box(modifier = Modifier.weight(1f)) {
                 if (messages.isEmpty()) {
@@ -156,7 +133,7 @@ fun AIAssistantScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Ask me anything about budgeting, savings, investments, or financial planning for your family",
+                            text = "Try “What did I spend on food last month?” or ask how much is left. Answers use records on this phone.",
                             textAlign = TextAlign.Center,
                             fontSize = 16.sp,
                             color = Color.Gray,
@@ -171,8 +148,8 @@ fun AIAssistantScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             maxItemsInEachRow = 2
                         ) {
-                            SuggestionChip(label = "💰 Savings tips") { chatViewModel.sendUserMessage("Give me some savings tips") }
-                            SuggestionChip(label = "📈 Investment advice") { chatViewModel.sendUserMessage("What is some good investment advice?") }
+                            SuggestionChip(label = "💰 Remaining") { chatViewModel.sendUserMessage("How much is left?") }
+                            SuggestionChip(label = "📈 Spending") { chatViewModel.sendUserMessage("Show my spending") }
                             SuggestionChip(label = "📊 Budget help") { chatViewModel.sendUserMessage("Help me with my budget") }
                         }
                     }
@@ -191,7 +168,7 @@ fun AIAssistantScreen(
                         if (isAiTyping) {
                             item {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                                    Text("AI is typing...", color = Color.Gray, modifier = Modifier.padding(start = 8.dp))
+                                    Text("Calculating…", color = Color.Gray, modifier = Modifier.padding(start = 8.dp))
                                 }
                             }
                         }
@@ -233,11 +210,7 @@ fun AIAssistantScreen(
                             if (text.isNotEmpty()) {
                                 chatViewModel.sendUserMessage(text)
                                 inputState.value = ""
-                                coroutineScope.launch {
-                                    // give a small delay to allow UI to reflect typing state
-                                    delay(50)
-                                    listState.animateScrollToItem(messages.size)
-                                }
+                                // The message list scrolls when a reply arrives.
                             }
                         },
                         modifier = Modifier
@@ -254,8 +227,6 @@ fun AIAssistantScreen(
                 }
             }
 
-            // Snackbar host
-            SnackbarHost(hostState = snackbarHostState, modifier = Modifier.padding(8.dp))
         }
     }
 }

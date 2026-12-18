@@ -37,27 +37,22 @@ fun FAQScreen(onNavigateBack: () -> Unit) {
                 .verticalScroll(scroll),
             horizontalAlignment = Alignment.Start
         ) {
-            Text(text = "How to use FamFin", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF004e7a))
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(text = "Q: How do I add a monthly budget?", fontWeight = FontWeight.Bold)
-            Text(text = "A: Open the Menu → 'Monthly Setup & Family Settings' and fill Monthly Budget, Income, Month and Year then Save.")
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(text = "Q: How do I set category budgets?", fontWeight = FontWeight.Bold)
-            Text(text = "A: Open the Menu → 'Set Category Budgets' and assign budgets to each category.")
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(text = "Q: How are member expenses shared?", fontWeight = FontWeight.Bold)
-            Text(text = "A: Members add expenses from their MyExpenses screen. The head can see aggregated spends in the dashboard and family screens.")
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(text = "Q: What if I can't see updated expenses immediately?", fontWeight = FontWeight.Bold)
-            Text(text = "A: The app fetches fresh data when navigating between screens. If updates don't appear immediately, try returning to the dashboard or pull-to-refresh if available.")
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(text = "Need more help?", fontWeight = FontWeight.Bold)
-            Text(text = "Contact support at support@example.com")
+            Text("Using EasyFamilyKata offline", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF004e7a))
+            val topics = listOf(
+                "Where is my information?" to "Accounts, budgets and expenses stay on this phone. Clearing app data or uninstalling deletes them. An old online account needs a new local signup.",
+                "How do we share a family?" to "Find your code in Family. Log out through the account icon. On this phone, sign up as a Family Member with a different email and the code. The head can approve the request in Family → Join requests.",
+                "How do I give an allowance?" to "Choose a month, open Family and tap a member to edit their allowance. Matching an existing member by name keeps their allowance.",
+                "How do I switch months?" to "Use the arrows at the top or tap the month to select a year. Enter a budget in Monthly Setup. Set category limits in Budget.",
+                "What do the totals include?" to "The household total includes everyone’s expenses. Members only see their own spending and allowance.",
+                "What does the helper know?" to "It calculates answers from this phone. Ask about spending by month or category, your budget or how much is left.",
+                "What if I forget my password?" to "Use Forgot password on the login screen with the private code you saved at signup. Save the new code after a reset. There is no email recovery."
+            )
+            topics.forEach { (question, answer) ->
+                Spacer(Modifier.height(16.dp))
+                Text(question, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(answer)
+            }
             Spacer(modifier = Modifier.height(40.dp))
         }
     }

@@ -1,6 +1,5 @@
 package com.tfdev.easyfamilykata.ui.screens
 
-import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.*
@@ -43,9 +42,11 @@ import androidx.compose.ui.graphics.StrokeCap
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MyExpensesScreen(
-    memberId: String,
     appViewModel: AppViewModel,
-    onNavigateBack: () -> Unit = {}   // used as Logout
+    onLogout: () -> Unit,
+    onEditCategories: () -> Unit,
+    onInsights: () -> Unit,
+    onHelper: () -> Unit
 ) {
     val scrollState = rememberScrollState()
 
@@ -57,40 +58,16 @@ fun MyExpensesScreen(
     var categoriesError by remember { mutableStateOf<String?>(null) }
     var isLoadingCategories by remember { mutableStateOf(false) }
 
-    // Determine effective member id to show — prefer the parameter passed to the screen, otherwise
-    // fall back to the loaded `memberDetails` member_id. Use remember so recomposition occurs when memberDetails changes.
-    val memberIdForExpenses = remember(memberId, memberDetails) {
-        if (memberId.isNotBlank()) memberId else memberDetails?.member_id?.toString().orEmpty()
-    }
-
-    // Robust matcher for member ids (handles numeric vs string forms)
-    fun matchesMemberId(expMemberId: String?, target: String): Boolean {
-        val a = expMemberId?.trim() ?: return false
-        val t = target.trim()
-        if (a == t) return true
-        val aNum = a.toIntOrNull()
-        val tNum = t.toIntOrNull()
-        if (aNum != null && tNum != null && aNum == tNum) return true
-        return false
-    }
-
-    // Authoritative API-provided member expenses (from GET /family/member/{id})
-    val apiExpenses by appViewModel.loadedMemberExpenses.collectAsState()
-
-    // Local optimistic expenses for this member
-    val localForMember = appViewModel.expenses.filter { matchesMemberId(it.memberId, memberIdForExpenses) }
-
-    // Merge API items + local extras (avoid duplicates by id)
-    val apiIds = apiExpenses.map { it.id }.toSet()
-    val extras = localForMember.filter { it.id !in apiIds }
-    val mergedMemberExpenses = (apiExpenses + extras).sortedBy { it.id }
+    // The member endpoint includes this member's expenses and optimistic updates.
+    // Do not mix in a list filtered by the account ID.
+    val mergedMemberExpenses by appViewModel.loadedMemberExpenses.collectAsState()
 
     // Compute totals: prefer API's authoritative total_spent, but fall back to merged local sum.
     val localSum = mergedMemberExpenses.sumOf { it.amount }
     val apiSpent = memberDetails?.total_spent?.toDouble() ?: 0.0
     val totalSpent = maxOf(apiSpent, localSum)
     val allocated = memberDetails?.allocated_budget?.toDouble() ?: 0.0
-    val remaining = (allocated - totalSpent).coerceAtLeast(0.0)
+    val remaining = allocated - totalSpent
 
     var categorySummaries = calculateCategorySummaries(
         expenses = mergedMemberExpenses,
@@ -116,7 +93,9 @@ fun MyExpensesScreen(
 
     var showAddExpenseDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(appViewModel.currentMonth.value, appViewModel.currentYear.value) {
+        categoriesFromBackend = emptyList()
+        categoriesError = null
         val token = UserSession.token
 
         if (token.isNullOrBlank()) {
@@ -145,28 +124,13 @@ fun MyExpensesScreen(
             }
         } catch (e: Exception) {
             e.printStackTrace()
-            categoriesError = "Network error while loading categories."
+            categoriesError = "Could not open the categories."
         } finally {
             isLoadingCategories = false
         }
 
 
-        // 3) Fetch expenses once (sync local list)
-        appViewModel.fetchExpenses()
-
-        // 4) Fetch member details based on logged in user_id
-        val currentUserId = UserSession.userId
-        if (!currentUserId.isNullOrBlank()) {
-            val userIdInt = currentUserId.toIntOrNull()
-            if (userIdInt != null) {
-                Log.d("MyExpensesScreen", "✅ Fetching member details for user_id from session: $userIdInt")
-                appViewModel.fetchMemberDetailsByUserId(userIdInt)
-            } else {
-                Log.e("MyExpensesScreen", "❌ Invalid userId from session: $currentUserId")
-            }
-        } else {
-            Log.e("MyExpensesScreen", "❌ userId is null/blank in UserSession.")
-        }
+        UserSession.userId?.toIntOrNull()?.let { appViewModel.fetchMemberDetailsByUserId(it) }
     }
 
     Scaffold(
@@ -189,11 +153,7 @@ fun MyExpensesScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = {
-                        appViewModel.clearAllData()
-                        UserSession.clear()
-                        onNavigateBack()
-                    }) {
+                    TextButton(onClick = onLogout) {
                         Text("Logout", color = Color.Red)
                     }
 
@@ -221,6 +181,7 @@ fun MyExpensesScreen(
         ) {
             Spacer(modifier = Modifier.height(12.dp))
 
+            categoriesError?.let { Text(it, color = Color.Red, modifier = Modifier.padding(16.dp)) }
             // Budget Summary (member allocated/spent/remaining)
             // Use the computed totals (allocated from backend memberDetails, spent computed locally)
             MemberBudgetSummaryCard(
@@ -228,6 +189,12 @@ fun MyExpensesScreen(
                 spent = totalSpent,
                 remaining = remaining
             )
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton(onClick = onEditCategories) { Text("Edit categories") }
+                TextButton(onClick = onInsights) { Text("Insights") }
+                TextButton(onClick = onHelper) { Text("Helper") }
+            }
 
             // Monthly Budget Donut Card (from insights.monthly_budget)
             Spacer(modifier = Modifier.height(16.dp))
@@ -379,6 +346,8 @@ fun MyExpensesScreen(
             Spacer(modifier = Modifier.height(24.dp))
 
 
+            MonthlyHistory(mergedMemberExpenses)
+
             Spacer(modifier = Modifier.height(100.dp))
         }
 
@@ -386,10 +355,17 @@ fun MyExpensesScreen(
         if (showAddExpenseDialog) {
             val memberIdInt = memberDetails?.member_id
             if (memberIdInt == null) {
-                // No member id yet; don't crash
-                LaunchedEffect(Unit) {
-                    showAddExpenseDialog = false
-                }
+                AlertDialog(
+                    onDismissRequest = { showAddExpenseDialog = false },
+                    title = { Text("Member details unavailable") },
+                    text = { Text("Refresh your member profile before adding an expense.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            UserSession.userId?.toIntOrNull()?.let { appViewModel.fetchMemberDetailsByUserId(it) }
+                            showAddExpenseDialog = false
+                        }) { Text("Retry") }
+                    }
+                )
             } else {
                 AddMemberExpenseDialog(
                     categories = categoriesFromBackend,
@@ -402,13 +378,13 @@ fun MyExpensesScreen(
                         // optimistic local add — updates UI immediately
                         appViewModel.addExpense(exp.copy(memberId = memberIdInt.toString()))
 
-                        // Re-fetch the global expense list so other screens (head views) update promptly
-                        appViewModel.fetchExpenses()
-
                         // ✅ Re-sync member details (keeps backend authoritative data updated)
                         appViewModel.fetchMemberDetails(memberIdInt)
-                        UserSession.token?.let { token ->
-                            appViewModel.fetchBudgetInsights("Bearer $token")
+                        val amount = exp.amount.toInt()
+                        categoriesFromBackend = categoriesFromBackend.map { category ->
+                            if (category.name != exp.category) category else category.copy(
+                                spent = category.spent + amount, remaining = category.remaining - amount
+                            )
                         }
 
                         showAddExpenseDialog = false
@@ -748,12 +724,12 @@ private fun AddMemberExpenseDialog(
                      )
                  )
              } else {
-                 submitError = "Failed to add expense. Code=${res.code()}"
+                 submitError = res.message()
                  isSubmitting = false
              }
          } catch (e: Exception) {
              e.printStackTrace()
-             submitError = "Network error while adding expense."
+             submitError = "Could not save the expense."
              isSubmitting = false
          }
      }

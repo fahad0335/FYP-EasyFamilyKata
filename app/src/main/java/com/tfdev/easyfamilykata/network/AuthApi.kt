@@ -1,12 +1,5 @@
 package com.tfdev.easyfamilykata.network
 
-import retrofit2.Response
-import retrofit2.http.Body
-import retrofit2.http.GET
-import retrofit2.http.Header
-import retrofit2.http.POST
-import retrofit2.http.Query
-
 // ---------- REQUEST DTOs ----------
 
 data class LoginRequest(
@@ -70,35 +63,14 @@ data class LoginResponse(
     val status: Boolean,
     val message: String,
     val token: String,
-    val user: UserDto
+    val user: UserDto,
+    val recoveryCode: String? = null,
+    val pendingApproval: Boolean = false
 )
 
-// ---------- RESET PASSWORD FLOW MODELS ----------
+data class ResetPasswordRequest(val email: String, val recoveryCode: String, val newPassword: String)
+data class RecoveryResponse(val recoveryCode: String)
 
-// 1) Send code
-data class SendCodeRequest(
-    val email: String
-)
-
-// 2) Verify code
-data class VerifyCodeRequest(
-    val email: String,
-    val otp: String
-)
-
-// 3) Reset password
-data class ResetPasswordRequest(
-    val email: String,
-    val new_password: String
-)
-
-// Generic simple response: { "status": true/false, "message": "..." }
-data class SimpleApiResponse(
-    val status: Boolean,
-    val message: String
-)
-
-// =========================
 // FAMILY SUMMARY MODELS
 // =========================
 
@@ -138,7 +110,9 @@ data class UpdateMemberRequest(
     val member_id: Int,
     val name: String,
     val allocated_budget: Int,
-    val role: String     // "member"
+    val role: String,
+    val month: Int? = null,
+    val year: Int? = null
 )
 
 data class UpdateMemberDto(
@@ -284,121 +258,26 @@ data class MemberDetailsDto(
 
 
 
-// ---------- API INTERFACE ----------
-
+/** On-device operations shared by SQLite and the optional sample data. */
+data class JoinRequest(val id: Int, val name: String, val email: String, val existingMember: Boolean)
 interface AuthApi {
-
-    @POST("auth/login")
-    suspend fun login(
-        @Body request: LoginRequest
-    ): Response<LoginResponse>
-
-    @POST("auth/signup/head")
-    suspend fun signupHead(
-        @Body request: SignupHeadRequest
-    ): Response<LoginResponse>
-
-    @POST("auth/signup/member")
-    suspend fun signupMember(
-        @Body request: SignupMemberRequest
-    ): Response<LoginResponse>
-
-    @POST("auth/send-code")
-    suspend fun sendCode(
-        @Body request: SendCodeRequest
-    ): Response<SimpleApiResponse>
-
-    @POST("auth/verify-code")
-    suspend fun verifyCode(
-        @Body request: VerifyCodeRequest
-    ): Response<SimpleApiResponse>
-
-    @POST("auth/reset-password")
-    suspend fun resetPassword(
-        @Body request: ResetPasswordRequest
-    ): Response<SimpleApiResponse>
-
-    @POST("family/setup")
-    suspend fun familySetup(
-        @Header("Authorization") authHeader: String,
-        @Body request: FamilySetupRequest
-    ): Response<BasicStatusResponse>
-
-
-    @GET("family/summary")
-    suspend fun getFamilySummary(
-        @Header("Authorization") authHeader: String
-    ): Response<FamilySummaryResponse>
-
-
-    @POST("/family/update-member")
-    suspend fun updateMember(
-        @Header("Authorization") authHeader: String,
-        @Body request: UpdateMemberRequest
-    ): Response<UpdateMemberResponse>
-
-//    @GET("expense/categories")
-//    suspend fun getExpenseCategories(): Response<ExpenseCategoriesResponse>
-
-    @GET("expense/categories")
-    suspend fun getExpenseCategories(
-        @Header("Authorization") authHeader: String,
-        @Query("month") month: Int,
-        @Query("year") year: Int
-    ): Response<ExpenseCategoriesWithBudgetResponse>
-
-
-    @POST("/expense/add")
-    suspend fun addExpense(
-        @Header("Authorization") authHeader: String,
-        @Body request: AddExpenseRequest
-    ): Response<BasicStatusResponse>
-
-    @GET("expense/list")
-    suspend fun getExpenses(
-        @Header("Authorization") authHeader: String,
-        @Query("month") month: Int? = null,
-        @Query("year") year: Int? = null
-    ): Response<ExpenseListResponse>
-
-    @POST("/categories/update-budget")
-    suspend fun setCategoryBudgets(
-        @Header("Authorization") authHeader: String,
-        @Body request: CategoryBudgetRequest
-    ): Response<BasicStatusResponse>
-
-
-    // Endpoint to fetch expense insights
-    @GET("/expense/insights")
-    suspend fun getExpenseInsights(
-        @Header("Authorization") authHeader: String
-    ): Response<BudgetInsights>
-
-
-    @GET("family/member/{member_id}")
-    suspend fun getMemberDetails(
-        @Header("Authorization") authHeader: String,
-        @retrofit2.http.Path("member_id") memberId: Int
-    ): Response<MemberDetailsResponse>
-
-    // NEW: get current logged-in user profile
-    @GET("users/me")
-    suspend fun getCurrentUser(
-        @Header("Authorization") authHeader: String
-    ): Response<UserProfileResponse>
-
-    // NEW: monthly setup for existing families
-    @POST("/family/monthly-setup")
-    suspend fun monthlySetup(
-        @Header("Authorization") authHeader: String,
-        @Body request: MonthlySetupRequest
-    ): Response<BasicStatusResponse>
-
+    suspend fun pendingRequests(authHeader: String): StoreResult<List<JoinRequest>> = StoreResult.success(emptyList())
+    suspend fun decideRequest(authHeader: String, account: Int, approve: Boolean): StoreResult<BasicStatusResponse> =
+        StoreResult.failure(404, "Request unavailable.")
+    suspend fun login(request: LoginRequest): StoreResult<LoginResponse>
+    suspend fun signupHead(request: SignupHeadRequest): StoreResult<LoginResponse>
+    suspend fun signupMember(request: SignupMemberRequest): StoreResult<LoginResponse>
+    suspend fun resetPassword(request: ResetPasswordRequest): StoreResult<RecoveryResponse>
+    suspend fun getCurrentUser(authHeader: String): StoreResult<UserProfileResponse>
+    suspend fun familySetup(authHeader: String, request: FamilySetupRequest): StoreResult<BasicStatusResponse>
+    suspend fun monthlySetup(authHeader: String, request: MonthlySetupRequest): StoreResult<BasicStatusResponse>
+    suspend fun getFamilySummary(authHeader: String, month: Int? = null, year: Int? = null): StoreResult<FamilySummaryResponse>
+    suspend fun updateMember(authHeader: String, request: UpdateMemberRequest): StoreResult<UpdateMemberResponse>
+    suspend fun getMemberDetails(authHeader: String, memberId: Int, month: Int? = null, year: Int? = null): StoreResult<MemberDetailsResponse>
+    suspend fun getExpenseCategories(authHeader: String, month: Int, year: Int): StoreResult<ExpenseCategoriesWithBudgetResponse>
+    suspend fun setCategoryBudgets(authHeader: String, request: CategoryBudgetRequest): StoreResult<BasicStatusResponse>
+    suspend fun addExpense(authHeader: String, request: AddExpenseRequest): StoreResult<BasicStatusResponse>
+    suspend fun getExpenses(authHeader: String, month: Int? = null, year: Int? = null): StoreResult<ExpenseListResponse>
 }
 
-// Response wrapper for users/me
-data class UserProfileResponse(
-    val status: Boolean,
-    val message: String,
-    val user: UserDto
-)
+data class UserProfileResponse(val status: Boolean, val message: String, val user: UserDto)

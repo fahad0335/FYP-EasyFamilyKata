@@ -1,5 +1,11 @@
 package com.tfdev.easyfamilykata.ui.screens
 
+import com.tfdev.easyfamilykata.network.ApiClient
+import com.tfdev.easyfamilykata.network.CategoryBudget
+import com.tfdev.easyfamilykata.network.CategoryBudgetRequest
+import com.tfdev.easyfamilykata.network.serviceError
+import kotlinx.coroutines.launch
+import java.util.Calendar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,7 +24,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -33,6 +39,7 @@ import com.tfdev.easyfamilykata.network.BudgetInsights
 fun BudgetScreen(
     appViewModel: AppViewModel,
     onNavigateBack: () -> Unit,
+    onEditMonthlySetup: () -> Unit,
     scrollToCategories: Boolean = false
 ) {
     // 🔹 Global state from ViewModel
@@ -46,7 +53,6 @@ fun BudgetScreen(
     val budgetInsightsError = appViewModel.budgetInsightsError.value
 
     // 🔹 Local dialog state
-    var showMonthlyBudgetDialog by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<String?>(null) }
 
     // 🔹 Scroll state and position tracking
@@ -58,7 +64,7 @@ fun BudgetScreen(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     // 🔹 Fetching budget insights on screen load
-    LaunchedEffect(Unit) {
+    LaunchedEffect(appViewModel.currentMonth.value, appViewModel.currentYear.value) {
         // Make the API call on screen load
         val token = com.tfdev.easyfamilykata.ui.screens.UserSession.token
         if (!token.isNullOrBlank()) {
@@ -92,7 +98,7 @@ fun BudgetScreen(
                 navigationIcon = {
                     IconButton(onClick = { onNavigateBack() }) {
                         Icon(
-                            imageVector = Icons.Filled.ArrowBack,
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
                             tint = Color.White
                         )
@@ -106,18 +112,6 @@ fun BudgetScreen(
         }
     ) { innerPadding ->
 
-        // 💬 Edit Monthly Budget Dialog
-        if (showMonthlyBudgetDialog) {
-            EditMonthlyBudgetDialog(
-                currentBudget = monthlyBudget,
-                onDismiss = { showMonthlyBudgetDialog = false },
-                onSave = { newBudget ->
-                    appViewModel.updateMonthlyBudget(newBudget)
-                    showMonthlyBudgetDialog = false
-                }
-            )
-        }
-
         // 💬 Edit Single Category Budget Dialog
         val categoryToEdit = editingCategory
         if (categoryToEdit != null) {
@@ -127,8 +121,21 @@ fun BudgetScreen(
                 currentBudget = currentCategoryBudget,
                 onDismiss = { editingCategory = null },
                 onSave = { newAmount ->
-                    appViewModel.updateCategoryBudget(categoryToEdit, newAmount)
-                    editingCategory = null
+                    val token = UserSession.token ?: return@EditCategoryBudgetDialog "Please log in again."
+                    val date = Calendar.getInstance()
+                    val request = CategoryBudgetRequest(
+                        budgets = listOf(CategoryBudget(categoryToEdit, newAmount.toDouble())),
+                        month = appViewModel.currentMonth.value ?: (date.get(Calendar.MONTH) + 1),
+                        year = appViewModel.currentYear.value ?: date.get(Calendar.YEAR)
+                    )
+                    val response = ApiClient.authApi.setCategoryBudgets("Bearer $token", request)
+                    if (response.isSuccessful && response.body()?.status == true) {
+                        appViewModel.fetchBudgetInsights("Bearer $token")
+                        editingCategory = null
+                        null
+                    } else {
+                        serviceError(response.code(), response.body()?.message ?: "Could not save this budget.")
+                    }
                 }
             )
         }
@@ -144,7 +151,9 @@ fun BudgetScreen(
             Spacer(modifier = Modifier.height(20.dp))
 
             // 🔮 Predictive Budget Section (now uses API data)
-            PredictiveBudgetSection(budgetInsights = budgetInsights)
+            if (budgetInsights != null && budgetInsights.predicted_total_budget > 0) {
+                PredictiveBudgetSection(budgetInsights = budgetInsights)
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -174,22 +183,12 @@ fun BudgetScreen(
 
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        // Use the predicted total budget from the API response
-                        if (budgetInsights != null) {
-                            Text(
-                                text = "₨${formatAmount(monthlyBudget)}",
-                                fontSize = 32.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF004e7a)
-                            )
-                        } else {
-                            Text(
-                                text = "₨${formatAmount(monthlyBudget)}",
-                                fontSize = 32.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF004e7a)
-                            )
-                        }
+                        Text(
+                            text = "₨${formatAmount(monthlyBudget)}",
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF004e7a)
+                        )
 
                         Spacer(modifier = Modifier.height(8.dp))
 
@@ -202,7 +201,7 @@ fun BudgetScreen(
 
                     // ✏️ Floating Edit Icon – Top Right
                     IconButton(
-                        onClick = { showMonthlyBudgetDialog = true },
+                        onClick = onEditMonthlySetup,
                         modifier = Modifier.align(Alignment.TopEnd)
                     ) {
                         Icon(
@@ -284,9 +283,6 @@ fun BudgetScreen(
                         val budget = category.budget.toDouble()
                         val spent = category.spent.toDouble()
                         
-                        // Update ViewModel category budget if it exists
-                        appViewModel.categoryBudgets[category.name]?.value = budget
-
                         // progress ratio (0.0 → 1.0+)
                         val rawProgress = if (budget > 0.0) (spent / budget).toFloat() else 0f
                         val clampedProgress = rawProgress.coerceIn(0f, 1.2f)
@@ -322,7 +318,7 @@ fun BudgetScreen(
 // 🔮 Predictive Budget MAIN Section (NOW USES API DATA)
 // -------------------------------------------------------------
 @Composable
-fun PredictiveBudgetSection(budgetInsights: BudgetInsights?) {
+fun PredictiveBudgetSection(budgetInsights: BudgetInsights) {
     Column(modifier = Modifier.padding(horizontal = 20.dp)) {
 
         Text(
@@ -355,11 +351,7 @@ fun PredictiveBudgetSection(budgetInsights: BudgetInsights?) {
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = if (budgetInsights != null) {
-                        "Predicted: ₨${formatAmount(budgetInsights.predicted_total_budget.toDouble())}"
-                    } else {
-                        "Predicted: ₨${formatAmount(0.0)}"
-                    },
+                    text = "Predicted: ₨${formatAmount(budgetInsights.predicted_total_budget.toDouble())}",
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF004e7a)
@@ -557,109 +549,18 @@ fun BudgetCategoryItem(
 }
 
 @Composable
-fun EditMonthlyBudgetDialog(
-    currentBudget: Double,
-    onDismiss: () -> Unit,
-    onSave: (Double) -> Unit
-) {
-    var budgetText by remember { mutableStateOf(currentBudget.toInt().toString()) }
-    var errorMessage by remember { mutableStateOf("") }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = "Edit Monthly Budget",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1F2937)
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    text = "Set your monthly budget limit.",
-                    fontSize = 14.sp,
-                    color = Color(0xFF6B7280)
-                )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                OutlinedTextField(
-                    value = budgetText,
-                    onValueChange = {
-                        budgetText = it
-                        errorMessage = ""
-                    },
-                    label = { Text("Monthly Budget (PKR)") },
-                    prefix = { Text("₨ ") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = errorMessage.isNotEmpty(),
-                    supportingText = if (errorMessage.isNotEmpty()) {
-                        { Text(errorMessage, color = Color(0xFFEF4444)) }
-                    } else null,
-                    singleLine = true
-                )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Cancel")
-                    }
-
-                    Button(
-                        onClick = {
-                            val newBudget = budgetText.toDoubleOrNull()
-                            if (newBudget != null && newBudget >= 0) {
-                                onSave(newBudget)
-                            } else {
-                                errorMessage = "Please enter a valid amount"
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF004e7a)
-                        )
-                    ) {
-                        Text("Save")
-                    }
-                }
-            }
-        }
-    }
-}
-
-// -------------------------------------------------------------
-// 🔹 Edit Single Category Budget Dialog
-// -------------------------------------------------------------
-@Composable
 fun EditCategoryBudgetDialog(
     category: String,
     currentBudget: Double,
     onDismiss: () -> Unit,
-    onSave: (Double) -> Unit
+    onSave: suspend (Int) -> String?
 ) {
     var budgetText by remember { mutableStateOf(currentBudget.toInt().toString()) }
     var errorMessage by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = { if (!saving) onDismiss() }) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -690,6 +591,7 @@ fun EditCategoryBudgetDialog(
 
                 OutlinedTextField(
                     value = budgetText,
+                    enabled = !saving,
                     onValueChange = {
                         budgetText = it
                         errorMessage = ""
@@ -712,6 +614,7 @@ fun EditCategoryBudgetDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OutlinedButton(
+                        enabled = !saving,
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f)
                     ) {
@@ -719,12 +622,22 @@ fun EditCategoryBudgetDialog(
                     }
 
                     Button(
+                        enabled = !saving,
                         onClick = {
-                            val newBudget = budgetText.toDoubleOrNull()
-                            if (newBudget != null && newBudget >= 0) {
-                                onSave(newBudget)
+                            val amount = budgetText.trim().toIntOrNull()
+                            if (amount == null || amount < 0) {
+                                errorMessage = "Enter a budget in whole rupees."
                             } else {
-                                errorMessage = "Please enter a valid amount"
+                                saving = true
+                                scope.launch {
+                                    try {
+                                        errorMessage = onSave(amount).orEmpty()
+                                    } catch (e: android.database.sqlite.SQLiteException) {
+                                        errorMessage = "The budget could not be saved."
+                                    } finally {
+                                        saving = false
+                                    }
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -732,7 +645,7 @@ fun EditCategoryBudgetDialog(
                             containerColor = Color(0xFF004e7a)
                         )
                     ) {
-                        Text("Save")
+                        Text(if (saving) "Saving…" else "Save")
                     }
                 }
             }

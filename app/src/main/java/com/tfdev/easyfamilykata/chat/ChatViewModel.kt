@@ -2,121 +2,73 @@ package com.tfdev.easyfamilykata.chat
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.tfdev.easyfamilykata.network.ApiClient
+import com.tfdev.easyfamilykata.ui.screens.UserSession
+import com.tfdev.easyfamilykata.utils.ReportingMonth
+import com.tfdev.easyfamilykata.utils.formatAmount
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 
-/**
- * ViewModel dedicated to the chat feature. Maintains chat messages and connection state.
- * - Connects to WebSocket on init
- * - Exposes messages as StateFlow
- * - Simple send/receive API
- */
-class ChatViewModel(
-    private val webSocketBaseUrl: String,
-    private val tokenProvider: () -> String
-) : ViewModel() {
-
-    private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
-    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
-
-    private val _isTyping = MutableStateFlow(false)
-    val isTyping: StateFlow<Boolean> = _isTyping.asStateFlow()
-
-    private val _isConnected = MutableStateFlow(false)
-    val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
-
-    private val _error = MutableStateFlow<String?>(null)
-    val error: StateFlow<String?> = _error.asStateFlow()
-
-    private val client: ChatWebSocketClient = ChatWebSocketClient(
-        webSocketBaseUrl,
-        tokenProvider,
-        object : ChatWebSocketClient.Listener {
-            override fun onOpen() {
-                _isConnected.value = true
-                _error.value = null
-            }
-
-            override fun onMessage(text: String) {
-                // Expecting raw text JSON with a field like { "content": "..." }
-                viewModelScope.launch {
-                    try {
-                        val json = JSONObject(text)
-                        val content = when {
-                            json.has("content") -> json.getString("content")
-                            json.has("message") -> json.getString("message")
-                            else -> text
-                        }
-                        appendMessage(ChatMessage(text = content, sender = Sender.AI))
-                        _isTyping.value = false
-                    } catch (t: Throwable) {
-                        appendMessage(ChatMessage(text = text, sender = Sender.AI))
-                        _isTyping.value = false
-                    }
-                }
-            }
-
-            override fun onFailure(t: Throwable) {
-                _error.value = t.localizedMessage ?: "WebSocket error"
-                _isConnected.value = false
-                _isTyping.value = false
-            }
-
-            override fun onClosed(code: Int, reason: String) {
-                _isConnected.value = false
-                _isTyping.value = false
-            }
-        }
-    )
-
-    init {
-        connect()
-    }
-
-    private fun appendMessage(message: ChatMessage) {
-        _messages.value = _messages.value + message
-    }
-
-    fun connect() {
-        try {
-            client.connect()
-        } catch (t: Throwable) {
-            _error.value = t.localizedMessage ?: "Failed to connect"
-        }
-    }
+/** Session history and deterministic calculations stay on this phone. */
+class ChatViewModel : ViewModel() {
+    var month: Int? = null
+    var year: Int? = null
+    private var last: SpendingQuestion? = null
+    private val history = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val calculating = MutableStateFlow(false)
+    val messages = history.asStateFlow()
+    val isTyping = calculating.asStateFlow()
 
     fun sendUserMessage(text: String) {
-        if (text.isBlank()) return
-        val msg = ChatMessage(text = text.trim(), sender = Sender.USER)
-        appendMessage(msg)
-        _isTyping.value = true
-
-        // Prepare JSON payload as required by server
-        val payload = JSONObject()
-        payload.put("content", text.trim())
-
-        // Send via WebSocket
+        if (text.isBlank() || calculating.value) return
+        val token = UserSession.token ?: return
+        history.value += ChatMessage(text = text.trim(), sender = Sender.USER)
+        calculating.value = true
         viewModelScope.launch {
             try {
-                client.sendMessage(payload.toString())
-            } catch (t: Throwable) {
-                _error.value = t.localizedMessage ?: "Send failed"
-                _isTyping.value = false
+                val answer = calculate("Bearer $token", text, ReportingMonth.current(month, year))
+                history.value += ChatMessage(text = answer, sender = Sender.AI)
+            } finally {
+                calculating.value = false
             }
         }
     }
 
-    fun disconnect() {
-        client.disconnect()
-        _isConnected.value = false
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        disconnect()
+    private suspend fun calculate(auth: String, text: String, selected: ReportingMonth): String {
+        val api = ApiClient.authApi
+        val available = api.getExpenseCategories(auth, selected.month, selected.year)
+        val names = available.body()?.categories?.map { it.name } ?: return available.message()
+        val question = interpretQuestion(text, selected, names, last)
+        val date = question.period
+        if (!date.supported) return "Choose a year between 2000 and 2100."
+        if (question.topic == Topic.HELP) {
+            return "Try “How much is left?”, “What did I spend on Food last month?” or “Which category cost the most?”"
+        }
+        last = question
+        val result = api.getFamilySummary(auth, date.month, date.year)
+        val summary = result.body() ?: return result.message()
+        val data = if (date == selected) available else api.getExpenseCategories(auth, date.month, date.year)
+        val categories = data.body()?.categories ?: return data.message()
+        val category = categories.find { it.name == question.category }
+        val member = UserSession.role == "member"
+        val scope = category?.name ?: if (member) "Your allowance" else "Household"
+        val budget = category?.budget?.toDouble() ?: summary.monthly_budget
+        val spent = category?.spent?.toDouble() ?: summary.total_expenses
+        val balance = budget - spent
+        val status = when {
+            budget <= 0 -> "No limit is set for this period."
+            balance < 0 -> "Over budget by ₨${formatAmount(-balance)}."
+            else -> "₨${formatAmount(balance)} left."
+        }
+        return date.label + " · " + when (question.topic) {
+            Topic.TOP -> categories.maxByOrNull { it.spent }?.takeIf { it.spent > 0 }?.let {
+                "${it.name} has the highest spending at ₨${formatAmount(it.spent.toDouble())}."
+            } ?: "No expenses recorded."
+            Topic.INCOME -> if (member) "Your allowance is ₨${formatAmount(summary.monthly_budget)}."
+                else "Recorded income is ₨${formatAmount(summary.total_income)}."
+            Topic.SPENDING -> "$scope spent ₨${formatAmount(spent)}."
+            else -> "$scope budget ₨${formatAmount(budget)}. Spent ₨${formatAmount(spent)}. $status"
+        }
     }
 }
-

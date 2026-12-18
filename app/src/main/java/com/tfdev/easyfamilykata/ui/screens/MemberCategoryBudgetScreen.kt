@@ -1,6 +1,5 @@
 package com.tfdev.easyfamilykata.ui.screens
 
-import android.content.Context
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -23,13 +22,13 @@ import com.tfdev.easyfamilykata.network.ExpenseCategoryDto
 import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tfdev.easyfamilykata.AppViewModel
-import androidx.compose.ui.platform.LocalContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemberCategoryBudgetScreen(
     onFinished: () -> Unit,
-    onBackToLogin: () -> Unit
+    onBackToLogin: () -> Unit,
+    appViewModel: AppViewModel = viewModel()
 ) {
     val coroutineScope = rememberCoroutineScope()
 
@@ -46,8 +45,7 @@ fun MemberCategoryBudgetScreen(
     val budgetsMap = remember { mutableStateMapOf<String, String>() }
 
     // get shared viewmodel to read month/year
-    val appViewModel: AppViewModel = viewModel()
-    val context = LocalContext.current
+
 
     // ✅ Fetch categories on load
     LaunchedEffect(Unit) {
@@ -84,7 +82,7 @@ fun MemberCategoryBudgetScreen(
             // init inputs
             categories.forEach { cat ->
                 if (!budgetsMap.containsKey(cat.name)) {
-                    budgetsMap[cat.name] = ""
+                    budgetsMap[cat.name] = cat.budget.toString()
                 }
             }
 
@@ -92,7 +90,7 @@ fun MemberCategoryBudgetScreen(
             isLoading = false
         } catch (e: Exception) {
             isLoading = false
-            errorMessage = "Network error while loading categories."
+            errorMessage = "Could not open the categories."
             Log.e("MEMBER_CAT_FETCH", e.toString())
         }
     }
@@ -120,6 +118,7 @@ fun MemberCategoryBudgetScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            TextButton(onClick = onFinished, enabled = !isLoading) { Text("Skip for now") }
             if (isLoading) {
                 CircularProgressIndicator()
                 Spacer(modifier = Modifier.height(12.dp))
@@ -176,7 +175,7 @@ fun MemberCategoryBudgetScreen(
                     val budgetsList = mutableListOf<CategoryBudget>()
                     for (category in categories) {
                         val name = category.name
-                        val value = budgetsMap[name]?.toDoubleOrNull()
+                        val value = budgetsMap[name]?.toIntOrNull()?.takeIf { it >= 0 }?.toDouble()
                         if (value == null) {
                             errorMessage = "Please enter valid budgets for all categories."
                             return@Button
@@ -205,16 +204,9 @@ fun MemberCategoryBudgetScreen(
 
                             if (!response.isSuccessful) {
                                 val code = response.code()
-                                val errBody = try { response.errorBody()?.string() ?: "" } catch (_: Exception) { "" }
-                                Log.e("MEMBER_CATEGORY_SAVE", "Code=$code Body=$errBody")
+                                val errBody = response.message()
 
                                 if (code == 401) {
-                                    // Session expired or invalid token — clear stored session and navigate to login
-                                    try {
-                                        val prefs = context.getSharedPreferences("famfin_prefs", Context.MODE_PRIVATE)
-                                        prefs.edit().clear().apply()
-                                    } catch (_: Exception) { }
-                                    UserSession.clear()
                                     errorMessage = "Session expired. Please log in again."
                                     isLoading = false
                                     onBackToLogin()
@@ -241,7 +233,7 @@ fun MemberCategoryBudgetScreen(
                         } catch (e: Exception) {
                             Log.e("MEMBER_CATEGORY_SAVE", "Exception saving budgets", e)
                             isLoading = false
-                            errorMessage = "Network error. Please try again."
+                            errorMessage = "Could not save on this phone. Please try again."
                         }
                     }
                 }

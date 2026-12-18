@@ -13,3 +13,24 @@
 .externalNativeBuild
 .cxx
 local.properties
+/.idea/
+/.kotlin/
+/app/release/
+Cursor_
+*.jks
+*.keystore
+.env
+.env.*
+keystore.properties
+
+# Local Android packages and user data
+*.apk
+*.aab
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.p12
+*.pem

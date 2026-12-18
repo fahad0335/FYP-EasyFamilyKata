@@ -1,70 +1,41 @@
 package com.tfdev.easyfamilykata.network
 
-import retrofit2.Retrofit
-import retrofit2.converter.gson.GsonConverterFactory
-import okhttp3.OkHttpClient
-import okhttp3.Interceptor
-import okhttp3.Response
+import android.content.Context
+import com.tfdev.easyfamilykata.storage.PhoneStore
 
+/** All requests stay inside this process. The demo uses its own in-memory data. */
 object ApiClient {
+    private lateinit var phone: PhoneStore
+    val authApi: AuthApi get() = DemoMode.api ?: phone
+    @Volatile var onUnauthorized: ((String) -> Unit)? = null
 
-    private const val BASE_URL = "https://ahmadyarai-famfin-api.hf.space/"
+    fun initialize(context: Context) {
+        if (!::phone.isInitialized) {
+            phone = PhoneStore(context.applicationContext) { header -> onUnauthorized?.invoke(header) }
+        }
+    }
 
-    // Optional global hook app can set to handle 401 responses centrally
-    var onUnauthorized: (() -> Unit)? = null
+    fun invalidate(token: String) = phone.signOut(token)
+}
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .addInterceptor(object : Interceptor {
-            override fun intercept(chain: Interceptor.Chain): Response {
-                val request = chain.request()
-                val response = chain.proceed(request)
-                val code = response.code()
+class StoreResult<T> private constructor(
+    private val value: T?,
+    private val statusCode: Int,
+    private val description: String
+) {
+    val isSuccessful get() = statusCode in 200..299
+    fun code() = statusCode
+    fun message() = description
+    fun body() = value
 
-                // Log request path and response code for debugging. Also log masked Authorization header if present.
-                try {
-                    val method = try { request.method() } catch (_: Exception) { "?" }
-                    val path = try { request.url().toString() } catch (_: Exception) { "?" }
-                    val authHeader = try { request.header("Authorization") } catch (_: Exception) { null }
-                    val authShown = if (authHeader.isNullOrBlank()) {
-                        "-"
-                    } else {
-                        // Mask token but show last 8 chars so we can correlate
-                        val t = authHeader
-                        if (t.length > 8) "***${t.takeLast(8)}" else "***"
-                    }
-                    android.util.Log.d("API_HTTP", "$method $path -> $code auth=$authShown")
-                } catch (_: Exception) { }
+    companion object {
+        fun <T> success(value: T) = StoreResult(value, 200, "")
+        fun <T> failure(code: Int, message: String) = StoreResult<T>(null, code, message)
+    }
+}
 
-                if (code >= 400) {
-                    // Read and log response body for debugging using peekBody (won't consume the original body)
-                    try {
-                        val peek = response.peekBody(1024L * 1024L) // up to 1MB
-                        val bodyString = try { peek.string() } catch (_: Exception) { "" }
-                        if (bodyString.isNotBlank()) {
-                            val path = try { request.url().toString() } catch (_: Exception) { "?" }
-                            android.util.Log.d("API_HTTP", "Response body for $path -> $bodyString")
-                        }
-                    } catch (_: Exception) { }
-                }
-
-                if (code == 401) {
-                    // Invoke handler asynchronously — avoid blocking network thread
-                    onUnauthorized?.let { handler ->
-                        try { handler() } catch (_: Exception) { }
-                    }
-                }
-
-                return response
-            }
-        })
-        .build()
-
-    private val retrofit: Retrofit = Retrofit.Builder()
-        .baseUrl(BASE_URL)
-        .addConverterFactory(GsonConverterFactory.create())
-        .client(httpClient)
-        .build()
-
-    val authApi: AuthApi = retrofit.create(AuthApi::class.java)
-
+fun serviceError(code: Int, fallback: String): String = when (code) {
+    401 -> "Please log in again."
+    503 -> "Unable to access the local database. Check your phone's storage."
+    else -> fallback
 }

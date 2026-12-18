@@ -19,6 +19,6 @@ class ExampleInstrumentedTest {
     fun useAppContext() {
         // Context of the app under test.
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals("com.example.famfinai", appContext.packageName)
+        assertEquals("com.tfdev.easyfamilykata", appContext.packageName)
     }
 }

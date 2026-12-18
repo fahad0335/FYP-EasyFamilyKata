@@ -1,7 +1,10 @@
 package com.tfdev.easyfamilykata.ui.screens
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.tfdev.easyfamilykata.network.DemoMode
+import androidx.compose.ui.platform.testTag
 import android.util.Patterns
-import android.content.Context
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,10 +38,8 @@ import com.tfdev.easyfamilykata.R
 @Composable
 fun LoginScreen(
     onNavigateToSignup: () -> Unit,
-    onHeadLogin: () -> Unit,
-    onMemberLogin: (String) -> Unit,
-    onNavigateToForgotPassword: () -> Unit,
-    onBeforeLoginSuccess: (() -> Unit)? = null
+    onLogin: () -> Unit,
+    onNavigateToForgotPassword: () -> Unit
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -58,14 +59,17 @@ fun LoginScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .safeDrawingPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(120.dp))
+            Spacer(modifier = Modifier.height(28.dp))
 
             Image(
                 painter = painterResource(id = R.drawable.app_splash),
-                contentDescription = "FamFin AI logo",
+                contentDescription = "EasyFamilyKata logo",
                 modifier = Modifier.size(80.dp)
             )
 
@@ -79,7 +83,9 @@ fun LoginScreen(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(40.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("Accounts on this phone only", fontSize = 14.sp, color = Color(0xFF526573))
+            Spacer(modifier = Modifier.height(20.dp))
 
             // 🔹 Email field
             OutlinedTextField(
@@ -133,7 +139,7 @@ fun LoginScreen(
                     .padding(top = 8.dp),
                 horizontalArrangement = Arrangement.End
             ) {
-                TextButton(onClick = onNavigateToForgotPassword) {
+                TextButton(onClick = onNavigateToForgotPassword, enabled = !isLoading) {
                     Text(
                         text = "Forgot password?",
                         fontSize = 13.sp,
@@ -145,7 +151,7 @@ fun LoginScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // 🔹 LOGIN BUTTON
+            // Login
             Button(
                 onClick = {
                     val trimmedEmail = email.trim()
@@ -159,8 +165,8 @@ fun LoginScreen(
                             errorMessage = "Please enter a valid email address."
                         }
 
-                        password.length < 5 -> {
-                            errorMessage = "Password must be at least 5 characters."
+                        password.length < 6 -> {
+                            errorMessage = "Password must be at least 6 characters."
                         }
 
                         else -> {
@@ -177,8 +183,7 @@ fun LoginScreen(
                                     )
 
                                     if (!response.isSuccessful) {
-                                        // Could parse error body here, but keep it simple for now
-                                        errorMessage = "Login failed. Please check your email or password."
+                                        errorMessage = response.message()
                                         isLoading = false
                                         return@launch
                                     }
@@ -190,55 +195,24 @@ fun LoginScreen(
                                         return@launch
                                     }
 
-                                    val user = body.user
-                                    val backendRole = user.role.lowercase()
-
-                                    // Save in session
-                                    UserSession.role = backendRole
-                                    UserSession.userId = user.id.toString()
-                                    UserSession.fullName = user.full_name
-                                    UserSession.email = user.email
-                                    UserSession.familyCode = user.family_code
-                                    UserSession.token = body.token
-
-                                    // Persist session to SharedPreferences so the user stays logged in
-                                    try {
-                                        val prefs = context.getSharedPreferences("famfin_prefs", Context.MODE_PRIVATE)
-                                        prefs.edit()
-                                            .putString("token", body.token)
-                                            .putString("role", backendRole)
-                                            .putString("userId", user.id.toString())
-                                            .putString("fullName", user.full_name)
-                                            .putString("email", user.email)
-                                            .putString("familyCode", user.family_code)
-                                            .apply()
-                                    } catch (e: Exception) {
-                                        e.printStackTrace()
+                                    if (!UserSession.start(body.user, body.token)) {
+                                        errorMessage = "This local account could not be opened."
+                                        isLoading = false
+                                        return@launch
                                     }
-
+                                    UserSession.persist(context)
                                     isLoading = false
-
-                                    // Inform caller so shared ViewModel can clear previous-session state
-                                    onBeforeLoginSuccess?.invoke()
-
-                                    // Navigate based on backend role
-                                    when (backendRole) {
-                                        "head" -> onHeadLogin()
-                                        "member" -> onMemberLogin(user.id.toString())
-                                        else -> {
-                                            errorMessage = "Unknown role: ${user.role}"
-                                        }
-                                    }
+                                    onLogin()
                                 } catch (e: Exception) {
                                     e.printStackTrace()
-                                    errorMessage = "Network error. Please try again."
+                                    errorMessage = "Could not read the local account. Please try again."
                                     isLoading = false
                                 }
                             }
                         }
                     }
                 },
-                modifier = Modifier
+                modifier = Modifier.testTag("sign-in")
                     .fillMaxWidth()
                     .height(56.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5eb090)),
@@ -278,13 +252,27 @@ fun LoginScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Don't have an account? ", fontSize = 14.sp, color = Color.Gray)
-                TextButton(onClick = onNavigateToSignup) {
+                TextButton(onClick = onNavigateToSignup, enabled = !isLoading) {
                     Text(
                         "Sign up",
                         fontSize = 14.sp,
                         color = Color(0xFF004e7a),
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+            if (DemoMode.available) {
+                Text("Offline demo · Sample data resets on exit", fontSize = 13.sp, color = Color.DarkGray)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    listOf("head" to "Family head", "member" to "Member").forEach { (role, label) ->
+                        OutlinedButton(
+                            enabled = !isLoading,
+                            onClick = {
+                                val user = DemoMode.start(role)
+                                if (UserSession.start(user, "offline-demo")) onLogin()
+                            }
+                        ) { Text(label) }
+                    }
                 }
             }
         }
@@ -307,28 +295,3 @@ fun RoleButton(title: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-object UserSession {
-    var role: String = "head"
-    var userId: String? = null
-    var fullName: String? = null
-    var email: String? = null
-    var familyCode: String? = null
-    var token: String? = null
-
-    // Helper to reset session on logout
-    fun clear() {
-        role = "head"
-        userId = null
-        fullName = null
-        email = null
-        familyCode = null
-        token = null
-
-        // Clear stored prefs
-        try {
-            // Note: LocalContext cannot be used here; prefer to clear at logout caller.
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-}

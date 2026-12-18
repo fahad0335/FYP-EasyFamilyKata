@@ -12,12 +12,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.tfdev.easyfamilykata.network.DemoMode
 import com.tfdev.easyfamilykata.AppViewModel
 import com.tfdev.easyfamilykata.ui.screens.*
 
@@ -32,7 +32,6 @@ object AppRoutes {
     const val FAMILY_APPROVAL = "family_approval"
     const val AI_ASSISTANT = "ai_assistant"
     const val ACCOUNT = "account"
-    const val LOGIN = "login"
 
     const val MEMBER_DETAILS = "member_details"
     const val FAQ = "faq"
@@ -50,25 +49,17 @@ object AppRoutes {
 }
 
 @Composable
-fun MainNavigation(onNavigateToSignup: () -> Unit) {
-
-    // One global shared ViewModel for entire app
-    val appViewModel: AppViewModel = viewModel()
+fun MainNavigation(onLogout: () -> Unit, appViewModel: AppViewModel) {
 
     val navController = rememberNavController()
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route
 
-    // Determine start destination based on user role
-    val startDestination = remember {
-        val userRole = UserSession.role.lowercase()
-        val userId = UserSession.userId
-
-        if (userRole == "member" && userId != null) {
-            "${AppRoutes.MY_EXPENSES}/$userId"
-        } else {
-            AppRoutes.DASHBOARD
-        }
+    val memberMode = UserSession.role == "member"
+    val startDestination = if (memberMode) AppRoutes.MY_EXPENSES else AppRoutes.DASHBOARD
+    val demo = DemoMode.api != null
+    val editMonthlySetup: () -> Unit = {
+        navController.navigate("${AppRoutes.MONTHLY_SETUP}?monthlyOnly=true")
     }
 
     // Use startsWith checks to handle routes that include query parameters
@@ -81,14 +72,33 @@ fun MainNavigation(onNavigateToSignup: () -> Unit) {
         else -> 0
     }
 
+    val page = currentRoute?.substringBefore('?')
+    val monthlyPage = page in listOf(AppRoutes.DASHBOARD, AppRoutes.MY_EXPENSES, AppRoutes.FAMILY,
+        AppRoutes.BUDGET, AppRoutes.INSIGHTS, AppRoutes.AI_ASSISTANT)
+    LaunchedEffect(page, appViewModel.currentMonth.value, appViewModel.currentYear.value) {
+        if (monthlyPage && (!memberMode || page == AppRoutes.INSIGHTS)) {
+            UserSession.token?.let { appViewModel.fetchFamilySummary("Bearer $it") }
+        }
+    }
+
     Scaffold(
+        topBar = {
+            if (demo) {
+                Surface(color = Color(0xFFE0F2ED)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Text("Offline demo", modifier = Modifier.weight(1f), color = Color(0xFF004E7A))
+                        TextButton(onClick = onLogout) { Text("Exit demo") }
+                    }
+                }
+            } else if (monthlyPage) {
+                ReportingPeriod(appViewModel)
+            }
+        },
         bottomBar = {
-            // ❌ No bottom bar on Login, Account, or MyExpenses (member mode)
-            if (
-                currentRoute != AppRoutes.ACCOUNT &&
-                currentRoute != AppRoutes.LOGIN &&
-                (currentRoute?.startsWith(AppRoutes.MY_EXPENSES) != true)
-            ) {
+            if (!memberMode && currentRoute != AppRoutes.ACCOUNT) {
                 NavigationBar(
                     modifier = Modifier
                         .height(90.dp)
@@ -103,7 +113,7 @@ fun MainNavigation(onNavigateToSignup: () -> Unit) {
                         TabItem("Budget", Icons.Default.AccountBalanceWallet, AppRoutes.BUDGET),
                         TabItem("Insights", Icons.Default.Lightbulb, AppRoutes.INSIGHTS),
                         TabItem("Family", Icons.Default.FamilyRestroom, AppRoutes.FAMILY),
-                        TabItem("AI", Icons.AutoMirrored.Filled.Chat, AppRoutes.AI_ASSISTANT)
+                        TabItem("Helper", Icons.AutoMirrored.Filled.Chat, AppRoutes.AI_ASSISTANT)
                     )
 
                     tabs.forEachIndexed { index, tab ->
@@ -142,46 +152,17 @@ fun MainNavigation(onNavigateToSignup: () -> Unit) {
         }
     ) { paddingValues ->
 
-        Box(modifier = Modifier.padding(paddingValues)) {
+        Box(modifier = Modifier.padding(paddingValues).consumeWindowInsets(paddingValues)) {
 
             NavHost(
                 navController = navController,
                 startDestination = startDestination
             ) {
 
-                // LOGIN (inner login used when logging out from inside app)
-                composable(AppRoutes.LOGIN) {
-                    LoginScreen(
-                        onNavigateToSignup = onNavigateToSignup ,
-
-                        // HEAD LOGIN → full dashboard mode
-                        onHeadLogin = {
-                            navController.navigate(AppRoutes.DASHBOARD) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        },
-
-                        // MEMBER LOGIN → MyExpenses only
-                        onMemberLogin = { memberId ->
-                            navController.navigate("${AppRoutes.MY_EXPENSES}/$memberId") {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        },
-
-                        // Inner login's forgot-password is ignored;
-                        // real flow is in MainActivity's login.
-                        onNavigateToForgotPassword = {
-                            // no-op
-                        },
-                        onBeforeLoginSuccess = {
-                            appViewModel.onNewUserSession()
-                        }
-                    )
-                }
-
                 // DASHBOARD (HEAD view)
                 composable(AppRoutes.DASHBOARD) {
                     DashboardScreen(
+                        onEditMonthlySetup = editMonthlySetup,
                         appViewModel = appViewModel,
                         onNavigateToBudget = { scrollToCategories ->
                             navController.navigate(
@@ -216,6 +197,7 @@ fun MainNavigation(onNavigateToSignup: () -> Unit) {
                             ?.toBoolean() ?: false
 
                     BudgetScreen(
+                        onEditMonthlySetup = editMonthlySetup,
                         appViewModel = appViewModel,
                         onNavigateBack = { navController.popBackStack() },
                         scrollToCategories = scrollToCategories
@@ -262,36 +244,22 @@ fun MainNavigation(onNavigateToSignup: () -> Unit) {
                 }
 
                 // MY EXPENSES (MEMBER view only)
-                // Note: memberId parameter is kept for route compatibility but MyExpensesScreen gets userId from UserSession
-                composable("${AppRoutes.MY_EXPENSES}/{memberId}") { backStack ->
-                    val memberId = backStack.arguments?.getString("memberId") ?: ""
-                    MyExpensesScreen(
-                        memberId = memberId, // Passed but not used - MyExpensesScreen gets userId from UserSession
-                        appViewModel = appViewModel,
-                        onNavigateBack = {
-                            navController.navigate(AppRoutes.LOGIN) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        }
-                    )
+                composable(AppRoutes.MY_EXPENSES) {
+                    MyExpensesScreen(appViewModel = appViewModel, onLogout = onLogout,
+                        onEditCategories = { navController.navigate("member_categories") },
+                        onInsights = { navController.navigate(AppRoutes.INSIGHTS) },
+                        onHelper = { navController.navigate(AppRoutes.AI_ASSISTANT) })
+                }
+                composable("member_categories") {
+                    MemberCategoryBudgetScreen(onFinished = { navController.popBackStack() },
+                        onBackToLogin = onLogout, appViewModel = appViewModel)
                 }
 
                 // AI ASSISTANT
                 composable(AppRoutes.AI_ASSISTANT) {
-                    // Provide ChatViewModel via a ViewModel factory so it survives config changes
-                    val chatViewModel: com.tfdev.easyfamilykata.chat.ChatViewModel = viewModel(
-                        key = "ChatViewModel",
-                        factory = object : ViewModelProvider.Factory {
-                            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
-                                @Suppress("UNCHECKED_CAST")
-                                return com.tfdev.easyfamilykata.chat.ChatViewModel(
-                                    webSocketBaseUrl = "wss://ahmadyarai-famfin-api.hf.space/ws/chat",
-                                    tokenProvider = { UserSession.token ?: "" }
-                                ) as T
-                            }
-                        }
-                    )
-
+                    val chatViewModel: com.tfdev.easyfamilykata.chat.ChatViewModel = viewModel()
+                    chatViewModel.month = appViewModel.currentMonth.value
+                    chatViewModel.year = appViewModel.currentYear.value
                     AIAssistantScreen(
                         onNavigateBack = { navController.popBackStack() },
                         chatViewModel = chatViewModel
@@ -302,13 +270,7 @@ fun MainNavigation(onNavigateToSignup: () -> Unit) {
                 composable(AppRoutes.ACCOUNT) {
                     AccountScreen(
                         onNavigateBack = { navController.popBackStack() },
-                        onLogout = {
-                            appViewModel.clearAllData()
-                            UserSession.clear()
-                            navController.navigate(AppRoutes.LOGIN) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        }
+                        onLogout = onLogout
                     )
                 }
 
@@ -333,7 +295,8 @@ fun MainNavigation(onNavigateToSignup: () -> Unit) {
                             }
                         },
                         showFamilyInputs = showFamilyInputs,
-                        navController = navController,
+                        appViewModel = appViewModel,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 
@@ -341,13 +304,13 @@ fun MainNavigation(onNavigateToSignup: () -> Unit) {
                 composable(AppRoutes.SET_CATEGORY_BUDGET) {
                     SetCategoryBudgetScreen(
                         onFinished = {
-                            // After saving budgets, return to dashboard
-                            navController.popBackStack()
+                            navController.navigate(AppRoutes.DASHBOARD) {
+                                popUpTo(AppRoutes.DASHBOARD) { inclusive = true }
+                            }
                         },
-                        onBackToLogin = {
-                            navController.navigate(AppRoutes.LOGIN) { popUpTo(0) { inclusive = true } }
-                        },
-                        navController = navController,
+                        onBackToLogin = onLogout,
+                        onBack = { navController.popBackStack() },
+                        appViewModel = appViewModel
                     )
                 }
 
@@ -364,9 +327,7 @@ fun MainNavigation(onNavigateToSignup: () -> Unit) {
                         onFaq = {
                             navController.navigate(AppRoutes.FAQ)
                         },
-                        onLogout = {
-                            navController.navigate(AppRoutes.LOGIN) { popUpTo(0) { inclusive = true } }
-                        },
+                        onLogout = onLogout,
                         onBack = { navController.popBackStack() }
                     )
                 }

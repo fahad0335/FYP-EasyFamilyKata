@@ -50,7 +50,7 @@ fun FamilyScreen(
     LaunchedEffect(Unit) { visible = true }
 
     // Trigger fetch of user profile that contains full_name and family_code
-    LaunchedEffect(Unit) {
+    LaunchedEffect(appViewModel.currentMonth.value, appViewModel.currentYear.value) {
         appViewModel.fetchUserProfile()
     }
 
@@ -69,8 +69,6 @@ fun FamilyScreen(
     var editRoleState by remember { mutableStateOf("") }
     val roles = listOf("Son", "Daughter", "Wife", "Husband", "Father", "Mother", "Other")
 
-    // Pending join requests – still dummy for now (kept commented out)
-    // val pendingRequests = listOf("hassan@gmail.com", "sara@gmail.com")
 
     val primaryBlue = Color(0xFF004e7a)
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -149,6 +147,15 @@ fun FamilyScreen(
                 }
 
                 Spacer(modifier = Modifier.height(24.dp))
+
+                if (com.tfdev.easyfamilykata.network.DemoMode.api == null) {
+                    OutlinedButton(onClick = onNavigateToApproval,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                        Text("Join requests")
+                    }
+                    Text("Members sign up on this phone with your family code. Review their requests here.",
+                        fontSize = 14.sp, color = MutedText, modifier = Modifier.padding(20.dp))
+                }
 
                 // STATS
                 AnimatedVisibility(
@@ -377,12 +384,12 @@ fun MemberGlassCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // Use chips with flexible widths so they adapt on small screens
-                MiniStatChip(label = "Allocated", value = "₨${member.allocated}")
-                MiniStatChip(label = "Spent", value = "₨${member.spent}")
-                MiniStatChip(label = "Remaining", value = "₨${(member.allocated - member.spent)}", highlight = true)
+                MiniStatChip(modifier = Modifier.weight(1f), label = "Allocated", value = "₨${member.allocated}")
+                MiniStatChip(modifier = Modifier.weight(1f), label = "Spent", value = "₨${member.spent}")
+                MiniStatChip(modifier = Modifier.weight(1f), label = "Remaining", value = "₨${(member.allocated - member.spent)}", highlight = true)
             }
         }
     }

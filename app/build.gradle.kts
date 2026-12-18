@@ -13,8 +13,8 @@ android {
         applicationId = "com.tfdev.easyfamilykata"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0"
+        versionCode = 4
+        versionName = "1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -54,15 +54,7 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.7.7")
     implementation("androidx.core:core-splashscreen:1.0.1")
 
-    implementation("com.squareup.retrofit2:retrofit:2.9.0")
-    implementation("com.squareup.retrofit2:converter-gson:2.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    
-    // Firebase - temporarily disabled until google-services.json is added
-    // implementation(platform("com.google.firebase:firebase-bom:32.8.0"))
-    // implementation("com.google.firebase:firebase-auth-ktx")
-// Firebase
-
     implementation(libs.androidx.compose.foundation)
 
     testImplementation(libs.junit)

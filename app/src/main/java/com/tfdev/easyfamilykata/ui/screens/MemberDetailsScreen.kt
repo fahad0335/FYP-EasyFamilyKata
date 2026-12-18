@@ -11,7 +11,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import android.util.Log
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,7 +56,8 @@ fun MemberDetailsScreen(
     val memberFromMap = membersMap[memberId]
 
     // Authoritative member details from API (member details endpoint)
-    val loadedMemberDto by appViewModel.memberDetails.collectAsState()
+    val loaded by appViewModel.memberDetails.collectAsState()
+    val loadedMemberDto = loaded?.takeIf { it.member_id.toString() == memberId }
 
     // If the route param is numeric, request authoritative member details
     LaunchedEffect(memberId) {
@@ -70,7 +70,7 @@ fun MemberDetailsScreen(
     // Build a display model preferring the API-loaded DTO when available
     val displayMemberBase: MemberDetails? = remember(memberFromMap, loadedMemberDto, memberId) {
         if (loadedMemberDto != null) {
-            val dto = loadedMemberDto!!
+            val dto = loadedMemberDto
             MemberDetails(
                 id = dto.member_id.toString(),
                 name = dto.name,
@@ -92,7 +92,7 @@ fun MemberDetailsScreen(
     val apiSpent = loadedMemberDto?.total_spent?.toDouble() ?: (memberFromMap?.spent?.toDouble() ?: 0.0)
     val totalSpent = maxOf(apiSpent, localSum)
     val allocated = loadedMemberDto?.allocated_budget ?: (memberFromMap?.allocated ?: 0)
-    val remaining = (allocated.toDouble() - totalSpent).coerceAtLeast(0.0)
+    val remaining = allocated.toDouble() - totalSpent
 
     // Build a final display member for name/role fallback
     val displayMember: MemberDetails? = displayMemberBase
@@ -202,10 +202,10 @@ fun MemberDetailsScreen(
                             Spacer(modifier = Modifier.height(12.dp))
 
                             // Small stat chips row
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                MiniStatChip(label = "Allocated", value = "₨${allocated}")
-                                MiniStatChip(label = "Spent", value = "₨${totalSpent.toInt()}")
-                                MiniStatChip(label = "Remaining", value = "₨${remaining.toInt()}", highlight = true)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MiniStatChip(modifier = Modifier.weight(1f), label = "Allocated", value = "₨${allocated}")
+                                MiniStatChip(modifier = Modifier.weight(1f), label = "Spent", value = "₨${totalSpent.toInt()}")
+                                MiniStatChip(modifier = Modifier.weight(1f), label = "Remaining", value = "₨${remaining.toInt()}", highlight = true)
                             }
                         }
                     }
@@ -217,31 +217,6 @@ fun MemberDetailsScreen(
                         memberId = memberId,
                         appViewModel = appViewModel
                     )
-
-                    // DEBUG: quick raw expenses inspector (developer only)
-
-                    var showDebug by remember { mutableStateOf(false) }
-                    if (showDebug) {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 12.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = CardBgAlpha))
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text("Raw shared expenses:", color = PrimaryColor, fontWeight = FontWeight.Bold)
-                                Spacer(modifier = Modifier.height(8.dp))
-                                appViewModel.expenses.forEach { e ->
-                                    Text("id=${e.id} memberId=${e.memberId} name=${e.name} amount=${e.amount}", color = MutedText, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-
-                    TextButton(onClick = { showDebug = !showDebug }) {
-                        Text(if (showDebug) "Hide debug" else "Show raw expenses", color = MutedText)
-                    }
 
                     Spacer(modifier = Modifier.height(32.dp))
 
@@ -340,7 +315,7 @@ fun EditBudgetBottomSheet(
 
             OutlinedTextField(
                 value = newBudget,
-                onValueChange = { newBudget = it },
+                onValueChange = { if (it.isEmpty() || (it.all(Char::isDigit) && it.toIntOrNull() != null)) newBudget = it },
                 label = { Text("New Amount") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
@@ -353,6 +328,7 @@ fun EditBudgetBottomSheet(
                     val amount = newBudget.toIntOrNull() ?: return@Button
                     onSave(amount)
                 },
+                enabled = newBudget.toIntOrNull() != null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp),
@@ -377,38 +353,12 @@ fun MemberExpensesSection(
     memberId: String,
     appViewModel: AppViewModel
 ) {
-    // Read authoritative member expenses (from GET /family/member/{id}) if available,
-    // and merge with any local optimistic expenses not present in the API list.
-    val targetId = memberId.trim()
-
-    // Simpler: show all expenses from the shared snapshot state list that belong to this member.
-    // Match memberId robustly: compare trimmed strings and numeric equality when possible.
-    fun matchesMemberId(expMemberId: String?, target: String): Boolean {
-        val a = expMemberId?.trim() ?: return false
-        if (a == target) return true
-        val aNum = a.toIntOrNull()
-        val tNum = target.toIntOrNull()
-        if (aNum != null && tNum != null && aNum == tNum) return true
-        return false
-    }
-
-    // Authoritative API-provided member expenses (state flow observed in composition)
     val apiExpenses by appViewModel.loadedMemberExpenses.collectAsState()
-
-    // Local optimistic expenses for this member
-    val localForMember = appViewModel.expenses.filter { matchesMemberId(it.memberId, targetId) }
-
-    // Merge API items + local extras (avoid duplicates by id)
-    val apiIds = apiExpenses.map { it.id }.toSet()
-    val extras = localForMember.filter { it.id !in apiIds }
-    val memberExpenses = (apiExpenses + extras).sortedBy { it.id }
-
-    // Debug trace to help verify runtime behavior
-    LaunchedEffect(memberExpenses.size, appViewModel.expenses.size, apiExpenses.size) {
-        Log.d(
-            "MemberDetails",
-            "MemberExpensesSection -> memberId=$memberId target=$targetId totalExpenses=${appViewModel.expenses.size} api=${apiExpenses.size} merged=${memberExpenses.size} ids=${appViewModel.expenses.map { it.memberId }}"
-        )
+    val loaded by appViewModel.memberDetails.collectAsState()
+    val memberExpenses = if (loaded?.member_id?.toString() == memberId) {
+        apiExpenses
+    } else {
+        appViewModel.expenses.filter { it.memberId == memberId }
     }
 
     // Header card for the section to visually separate from profile
@@ -617,11 +567,9 @@ fun MemberExpenseRow(expense: Expense) {
 }
 
 @Composable
-fun MiniStatChip(label: String, value: String, highlight: Boolean = false) {
+fun MiniStatChip(modifier: Modifier, label: String, value: String, highlight: Boolean = false) {
     Card(
-        modifier = Modifier
-            .width(110.dp)
-            .height(56.dp),
+        modifier = modifier.heightIn(min = 56.dp),
         shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = CardBgAlpha)),
         // restore subtle grey/translucent border to match previous design

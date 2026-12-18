@@ -33,7 +33,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.tfdev.easyfamilykata.AppViewModel
 import com.tfdev.easyfamilykata.Expense
 import com.tfdev.easyfamilykata.network.ApiClient
@@ -42,9 +41,6 @@ import com.tfdev.easyfamilykata.utils.formatAmount
 import com.tfdev.easyfamilykata.network.ExpenseCategoryDto
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
-import android.content.Context
-import androidx.core.content.edit
 
 // ==================== DATA MODELS ====================
 
@@ -68,6 +64,7 @@ fun DashboardScreen(
     onNavigateToMemberDetails: (String) -> Unit = {},   // ✅ ADD THIS
     // NEW menu callbacks
     onOpenMonthlySetup: () -> Unit = {},
+    onEditMonthlySetup: () -> Unit,
     onOpenMenu: () -> Unit = {} // NEW: open separate menu screen
 ) {
     // Responsive scaling: compute scale based on screen width so small phones shrink paddings/fonts
@@ -90,10 +87,6 @@ fun DashboardScreen(
     val totalIncome by appViewModel.totalIncome
     val allExpenses = appViewModel.expenses
 
-// ✅ Head dashboard should show only "general" expenses (memberId == null)
-    // Do not use remember(allExpenses) because the MutableStateList keeps the same instance
-    // when items are added/removed; using remember prevents recomputation and UI won't update.
-    val headExpenses = allExpenses.filter { it.memberId == null }
 
     val monthlyBudget by appViewModel.monthlyBudget
 
@@ -105,7 +98,7 @@ fun DashboardScreen(
 //        if (totalBalance > 0) (remainingBalance / totalBalance * 100.0) else 0.0
 
     // Always calculate from local expenses so UI updates instantly
-    val totalExpenses = headExpenses.sumOf { it.amount }
+    val totalExpenses = allExpenses.sumOf { it.amount }
 
     val budgetBase = monthlyBudget
     val remainingBudget = budgetBase - totalExpenses
@@ -116,7 +109,7 @@ fun DashboardScreen(
 
 
     // 🔹 Category summaries (used for donut + list)
-    val categorySummaries = calculateCategorySummaries(headExpenses, totalExpenses)
+    val categorySummaries = calculateCategorySummaries(allExpenses, totalExpenses)
 
     // 🔹 Member allowances data from AppViewModel (keeps in sync with Family + MemberDetails)
     val membersMap by appViewModel.members.collectAsState()
@@ -127,70 +120,16 @@ fun DashboardScreen(
     val scrollState = rememberScrollState()
 
     // Local UI dialog states
-    var showBalanceDialog by remember { mutableStateOf(false) }
-    var showIncomeDialog by remember { mutableStateOf(false) }
     var showExpenseDialog by remember { mutableStateOf(false) }
 
-    // NEW: When true, indicates backend has no family setup yet → prompt user to run setup
-    var showSetupPrompt by remember { mutableStateOf(false) }
-
-    // 🔹 Loading flag for the family summary network call — used to avoid showing transient errors
-    var isSummaryLoading by remember { mutableStateOf(true) }
-
-    // 🔹 Optional: error text for summary fetch (show only when loading finished)
-    var summaryError by remember { mutableStateOf<String?>(null) }
-
-    // under summaryError
     // Read categories reactively from ViewModel so dialog always sees the latest list
     val categoriesFromBackendState = appViewModel.categoryBudgetsFromApi.value
 
-    // ==================== CALL BACKEND: /family/summary ====================
-
-    // Use ViewModel-provided fetch to avoid performing network work directly inside the composable
-    LaunchedEffect(UserSession.token, UserSession.role) {
-        val token = UserSession.token
-        val role = UserSession.role
-        if (token.isNullOrBlank() || role != "head") return@LaunchedEffect
-
-        // Delegate to ViewModel which will fetch summary, categories, and expenses in background
-        appViewModel.fetchFamilySummary("Bearer $token")
-    }
-
-    // Mirror ViewModel loading/error state into local vars for UI decisions
-    val isSummaryLoadingVm = appViewModel.isLoadingFamilySummary.value
-    val familyErrorVm = appViewModel.familySummaryError.value
-
-    // categoriesFromBackendState is used directly when opening dialogs
-
-    // Decide whether to show setup prompt: rely on backend flag from ViewModel
-    showSetupPrompt = !isSummaryLoadingVm && appViewModel.needsMonthlySetup.value
-    // Only surface a network error after loading completes and when there is an explicit error
-    summaryError = if (!isSummaryLoadingVm) familyErrorVm else null
-
+    val isSummaryLoading = appViewModel.isLoadingFamilySummary.value
+    val summaryError = appViewModel.familySummaryError.value
+    val showSetupPrompt = !isSummaryLoading && summaryError == null && appViewModel.needsMonthlySetup.value
 
     // ==================== DIALOGS ====================
-
-    if (showBalanceDialog) {
-        BalanceDialog(
-            currentBalance = totalBalance,
-            onDismiss = { showBalanceDialog = false },
-            onSave = { newBalance ->
-                appViewModel.updateTotalBalance(newBalance)
-                showBalanceDialog = false
-            }
-        )
-    }
-
-    if (showIncomeDialog) {
-        IncomeDialog(
-            currentIncome = totalIncome,
-            onDismiss = { showIncomeDialog = false },
-            onSave = { newIncome ->
-                appViewModel.updateIncome(newIncome)
-                showIncomeDialog = false
-            }
-        )
-    }
 
     if (showExpenseDialog) {
         AddExpenseDialog(
@@ -233,22 +172,17 @@ fun DashboardScreen(
                     onNavigateToFamily = onNavigateToFamily
                 )
 
-                Spacer(modifier = Modifier.height(100.dp))
-
+                Spacer(modifier = Modifier.height(20.dp))
             } else {
 
-                // Optional: show summary load error under header, but only after loading completes
-                if (!isSummaryLoading) {
-                    summaryError?.let { err ->
-                        Text(
-                            text = err,
-                            color = Color.Red,
-                            fontSize = 12.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
+                if (isSummaryLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else if (summaryError != null) {
+                    Column(Modifier.padding(horizontal = 20.dp)) {
+                        Text(summaryError, color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = {
+                            UserSession.token?.let { appViewModel.fetchFamilySummary("Bearer $it") }
+                        }) { Text("Retry") }
                     }
                 }
 
@@ -257,8 +191,8 @@ fun DashboardScreen(
                     totalBalance = totalBalance,
                     totalIncome = totalIncome,
                     totalExpenses = totalExpenses,
-                    onEditBalance = { showBalanceDialog = true },
-                    onEditIncome = { showIncomeDialog = true },
+                    onEditBalance = onEditMonthlySetup,
+                    onEditIncome = onEditMonthlySetup,
                     onExpensesClick = { onNavigateToBudget  (true) }   // ✅ CONNECTED
                 )
 
@@ -315,16 +249,9 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.height(32.dp))
                 }
 
-                // Smart Tips
-                SectionHeader(title = "Smart Tips", actionText = "See All")
-                TipCard(
-                    icon = "💡",
-                    title = "Track Your Spending",
-                    description = "Add expenses regularly to get accurate insights and better budget management"
-                )
-
-                Spacer(modifier = Modifier.height(100.dp))
             }
+            MonthlyHistory(allExpenses, membersMap)
+            Spacer(modifier = Modifier.height(100.dp))
         }
 
         // Floating Add Expense Button
@@ -394,8 +321,8 @@ fun DashboardHeader(
                     .shadow(2.dp * s, CircleShape)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Notifications,
-                    contentDescription = "Notifications",
+                    imageVector = Icons.Default.AccountCircle,
+                    contentDescription = "Account",
                     tint = Color(0xFFF59E0B),
                     modifier = Modifier.size(innerIconSize)
                 )
@@ -462,7 +389,7 @@ fun EditableBalanceCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Total Balance",
+                        text = "Opening Balance",
                         fontSize = 14.sp * s,
                         color = Color(0xFFBFDBFE),
                         fontWeight = FontWeight.Medium
@@ -771,7 +698,7 @@ fun QuickActionsRow(
     ) {
         QuickActionButton(
             icon = "🤖",
-            label = "AI Assistant",
+            label = "Helper",
             backgroundColor = Color(0xFF3B82F6),
             onClick = onNavigateToAIAssistant
         )
@@ -1124,206 +1051,6 @@ fun QuickActionButton(
 
 // ==================== DIALOGS ====================
 
-@Composable
-fun BalanceDialog(
-    currentBalance: Double,
-    onDismiss: () -> Unit,
-    onSave: (Double) -> Unit
-) {
-    var balanceText by remember { mutableStateOf(currentBalance.toInt().toString()) }
-    var errorMessage by remember { mutableStateOf("") }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AccountBalance,
-                    contentDescription = null,
-                    tint = Color(0xFF004e7a),
-                    modifier = Modifier.size(48.dp)
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text(
-                    text = "Update Total Balance",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1F2937)
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    text = "Enter your current total balance",
-                    fontSize = 14.sp,
-                    color = Color(0xFF6B7280),
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                OutlinedTextField(
-                    value = balanceText,
-                    onValueChange = {
-                        balanceText = it
-                        errorMessage = ""
-                    },
-                    label = { Text("Total Balance (PKR)") },
-                    prefix = { Text("₨ ") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = errorMessage.isNotEmpty(),
-                    supportingText = if (errorMessage.isNotEmpty()) {
-                        { Text(errorMessage, color = Color(0xFFEF4444)) }
-                    } else null,
-                    singleLine = true
-                )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Cancel")
-                    }
-
-                    Button(
-                        onClick = {
-                            val newBalance = balanceText.toDoubleOrNull()
-                            if (newBalance != null && newBalance >= 0) {
-                                onSave(newBalance)
-                            } else {
-                                errorMessage = "Please enter a valid amount"
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF004e7a)
-                        )
-                    ) {
-                        Text("Save")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun IncomeDialog(
-    currentIncome: Double,
-    onDismiss: () -> Unit,
-    onSave: (Double) -> Unit
-) {
-    var incomeText by remember { mutableStateOf(currentIncome.toInt().toString()) }
-    var errorMessage by remember { mutableStateOf("") }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.TrendingUp,
-                    contentDescription = null,
-                    tint = Color(0xFF10B981),
-                    modifier = Modifier.size(48.dp)
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text(
-                    text = "Update Income",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1F2937)
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    text = "Enter your total monthly income",
-                    fontSize = 14.sp,
-                    color = Color(0xFF6B7280),
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                OutlinedTextField(
-                    value = incomeText,
-                    onValueChange = {
-                        incomeText = it
-                        errorMessage = ""
-                    },
-                    label = { Text("Monthly Income (PKR)") },
-                    prefix = { Text("₨ ") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                    isError = errorMessage.isNotEmpty(),
-                    supportingText = if (errorMessage.isNotEmpty()) {
-                        { Text(errorMessage, color = Color(0xFFEF4444)) }
-                    } else null,
-                    singleLine = true
-                )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Cancel")
-                    }
-
-                    Button(
-                        onClick = {
-                            val newIncome = incomeText.toDoubleOrNull()
-                            if (newIncome != null && newIncome >= 0) {
-                                onSave(newIncome)
-                            } else {
-                                errorMessage = "Please enter a valid amount"
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF10B981)
-                        )
-                    ) {
-                        Text("Save")
-                    }
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddExpenseDialog(
@@ -1344,10 +1071,9 @@ fun AddExpenseDialog(
     var isLoading by remember { mutableStateOf(false) }
 
     val coroutineScope = rememberCoroutineScope()
-    val context = LocalContext.current
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isLoading) onDismiss() },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -1413,7 +1139,7 @@ fun AddExpenseDialog(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Text(cat)
                                 }
-                                Divider(color = Color(0xFFE5E7EB))
+                                HorizontalDivider(color = Color(0xFFE5E7EB))
                             }
                         }
                     }
@@ -1443,14 +1169,14 @@ fun AddExpenseDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
+            Button(enabled = !isLoading, onClick = {
                 when {
                     expenseName.isBlank() -> errorMessage = "Please enter expense name"
                     amountText.isBlank() -> errorMessage = "Please enter amount"
                     else -> {
-                        val amount = amountText.toDoubleOrNull()
-                        if (amount == null || amount <= 0.0) {
-                            errorMessage = "Please enter a valid amount"
+                        val amount = amountText.trim().toIntOrNull()
+                        if (amount == null || amount <= 0) {
+                            errorMessage = "Enter a positive amount in whole rupees."
                             return@Button
                         }
 
@@ -1472,7 +1198,7 @@ fun AddExpenseDialog(
                                     request = AddExpenseRequest(
                                         name = expenseName.trim(),
                                         category = selectedCategory,
-                                        amount = amount.toInt(),
+                                        amount = amount,
                                         member_id = null,
                                         month = monthToUse,
                                         year = yearToUse
@@ -1481,18 +1207,9 @@ fun AddExpenseDialog(
 
                                 if (!response.isSuccessful) {
                                     val code = response.code()
-                                    val errBody = try { response.errorBody()?.string() ?: "" } catch (_: Exception) { "" }
-                                    if (code == 401) {
-                                        // Session expired - clear prefs and in-memory session
-                                        try {
-                                            val prefs = context.getSharedPreferences("famfin_prefs", Context.MODE_PRIVATE)
-                                            prefs.edit { clear() }
-                                        } catch (_: Exception) { }
-                                        UserSession.clear()
-                                        errorMessage = "Session expired. Please log in again."
-                                    } else {
-                                        errorMessage = if (errBody.isNotBlank()) errBody else "Failed to save expense. HTTP $code"
-                                    }
+                                    errorMessage = com.tfdev.easyfamilykata.network.serviceError(
+                                        code, response.message()
+                                    )
                                     isLoading = false
                                     return@launch
                                 }
@@ -1504,14 +1221,13 @@ fun AddExpenseDialog(
                                      return@launch
                                  }
 
-                                 onAddExpense(Expense(name = expenseName.trim(), category = selectedCategory, amount = amount))
+                                 onAddExpense(Expense(name = expenseName.trim(), category = selectedCategory, amount = amount.toDouble()))
                                  // Refresh dashboard data so charts use authoritative backend state
                                  appViewModel.fetchExpenses()
-                                 isLoading = false
-                                 onDismiss()
+                                 appViewModel.fetchCategoryBudgets()
                             } catch (e: Exception) {
                                 e.printStackTrace()
-                                errorMessage = "Network error. Please try again."
+                                errorMessage = "Could not save on this phone. Please try again."
                                 isLoading = false
                             }
                         }
@@ -1522,7 +1238,7 @@ fun AddExpenseDialog(
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = { onDismiss() }) { Text("Cancel") }
+            OutlinedButton(enabled = !isLoading, onClick = onDismiss) { Text("Cancel") }
         },
         shape = RoundedCornerShape(20.dp),
         containerColor = Color.White

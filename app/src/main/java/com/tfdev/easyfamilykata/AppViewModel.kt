@@ -16,8 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import com.tfdev.easyfamilykata.network.BudgetInsights
@@ -63,69 +63,27 @@ class AppViewModel : ViewModel() {
     val expenses = mutableStateListOf<Expense>()
 
 
-
-    // ✅ NEW: Fill expenses from backend (/expense/list)
+    // All writes are confirmed by the server before addExpense. A refresh replaces
+    // temporary display IDs with server IDs instead of appending a second copy.
     fun setExpensesFromBackend(backendExpenses: List<ExpenseItemDto>) {
-        Log.d("EXPENSE_API", "setExpensesFromBackend called: backendCount=${backendExpenses.size} currentLocal=${expenses.size}")
-
-        // Snapshot optimistic local items to re-append after backend sync
-        val localSnapshot = expenses.toList()
-
-        // Offload heavy mapping/grouping to background dispatcher
-        viewModelScope.launch {
-            val backendList = withContext(Dispatchers.Default) {
-                backendExpenses.map { dto ->
-                    Expense(
-                        id = dto.id.toString(),
-                        memberId = dto.member_id?.toString(),
-                        name = dto.name,
-                        category = dto.category,
-                        amount = dto.amount,
-                        date = null
-                    )
-                }
-            }
-
-            // Update UI-state on main thread
-            expenses.clear()
-            // Always insert backend list freshly so no previous-session data lingers
-            backendList.forEach { expenses.add(it) }
-
-            val backendIds = backendList.map { it.id }.toSet()
-            // Re-add local items that aren't present in backend (optimistic items)
-            localSnapshot.filter { it.id !in backendIds }.forEach { expenses.add(it) }
-
-            // Reconcile per-member spent totals from the authoritative expenses list
-            try {
-                val perMemberSums: Map<String, Int> = withContext(Dispatchers.Default) {
-                    expenses
-                        .groupBy { it.memberId ?: "" }
-                        .mapValues { entry -> entry.value.sumOf { it.amount }.toInt() }
-                }
-
-                Log.d("EXPENSE_API", "perMemberSums: ${perMemberSums}")
-
-                // Update existing _members entries with recalculated spent amounts
-                _members.update { current ->
-                    var updated = current
-                    perMemberSums.forEach { (memberIdKey, sum) ->
-                        if (memberIdKey.isBlank()) return@forEach
-                        val existing = updated[memberIdKey]
-                        if (existing != null && existing.spent != sum) {
-                            updated = updated + (memberIdKey to existing.copy(spent = sum))
-                        }
-                    }
-                    updated
-                }
-            } catch (e: Exception) {
-                // Don't crash reconciliation — logging only
-                Log.e("RECONCILE", "Error reconciling member spent totals", e)
-            }
-        }
+        val snapshot = backendExpenses.distinctBy { it.id }.map { it.toExpense() }
+        expenses.clear()
+        expenses.addAll(snapshot)
     }
 
+    private fun ExpenseItemDto.toExpense() = Expense(
+        id = id.toString(), memberId = member_id?.toString(), name = name,
+        category = category, amount = amount
+    )
+
     fun clearAllData() {
-        // Clear expenses (mutableStateListOf)
+        viewModelScope.coroutineContext.cancelChildren()
+        categoryBudgetsFromApi.value = emptyList()
+        categoryBudgets.clear()
+        isLoadingFamilySummary.value = false
+        familySummaryError.value = null
+        isLoadingBudgetInsights.value = false
+        isLoadingUserProfile.value = false
         expenses.clear()
 
         // Clear member-specific state
@@ -164,19 +122,7 @@ class AppViewModel : ViewModel() {
     // Default to 0.0 so the dashboard can detect "no monthly budget yet" for new users
     val monthlyBudget = mutableStateOf(0.0)
 
-    // Default category budgets
-    val categoryBudgets = mutableMapOf(
-        "Food" to mutableStateOf(12000.0),
-        "Groceries" to mutableStateOf(7000.0),
-        "Transport" to mutableStateOf(5000.0),
-        "Shopping" to mutableStateOf(8000.0),
-        "Health" to mutableStateOf(3000.0),
-        "Education" to mutableStateOf(6000.0),
-        "Bills" to mutableStateOf(10000.0),
-        "Travel" to mutableStateOf(4000.0),
-        "Entertainment" to mutableStateOf(5000.0),
-        "Other" to mutableStateOf(2000.0)
-    )
+    val categoryBudgets = androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.runtime.MutableState<Double>>()
 
     // -------------------------------------------------------------------------
     // NEW: BUDGET INSIGHTS
@@ -189,7 +135,7 @@ class AppViewModel : ViewModel() {
     val isLoadingBudgetInsights = mutableStateOf(false)
     val budgetInsightsError = mutableStateOf<String?>(null)
 
-    // Function to fetch budget insights using Retrofit
+    // Function to fetch budget insights from storage
     fun fetchBudgetInsights(authToken: String) {
         viewModelScope.launch {
             isLoadingBudgetInsights.value = true
@@ -263,7 +209,7 @@ class AppViewModel : ViewModel() {
                     Log.e("API_ERROR", errorMsg)
                 }
             } catch (e: Exception) {
-                val errorMsg = "Network error: ${e.localizedMessage ?: e.message}"
+                val errorMsg = "Unable to load saved information."
                 budgetInsightsError.value = errorMsg
                 Log.e("API_ERROR", "Exception: $errorMsg", e)
             } finally {
@@ -289,21 +235,26 @@ class AppViewModel : ViewModel() {
     val currentYear = mutableStateOf<Int?>(null)
 
     fun setMonthYear(month: Int, year: Int) {
+        if (month == currentMonth.value && year == currentYear.value) return
+        // Stop outstanding reads from populating the new period with last month's rows.
+        clearAllData()
         currentMonth.value = month
         currentYear.value = year
     }
 
+    private var summaryRequest: Job? = null
     fun fetchFamilySummary(authToken: String) {
-        viewModelScope.launch {
+        summaryRequest?.cancel()
+        summaryRequest = viewModelScope.launch {
             isLoadingFamilySummary.value = true
             familySummaryError.value = null
 
             try {
-                val response = ApiClient.authApi.getFamilySummary(authHeader = authToken)
+                val response = ApiClient.authApi.getFamilySummary(authToken, currentMonth.value, currentYear.value)
                 if (!response.isSuccessful) {
-                    val errText = try { response.errorBody()?.string() } catch (_: Exception) { null }
-                    Log.e("FAMILY_SUMMARY", "getFamilySummary failed code=${response.code()} body=$errText")
-                    familySummaryError.value = "Failed to load dashboard summary. Code=${response.code()}"
+                    familySummaryError.value = com.tfdev.easyfamilykata.network.serviceError(
+                        response.code(), "Unable to load the family summary."
+                    )
                 } else {
                     val body = response.body()
                     if (body == null || !body.status) {
@@ -330,8 +281,6 @@ class AppViewModel : ViewModel() {
 
                         // Fetch categories and expenses in parallel using coroutineScope + async
                         try {
-                            // Clear any previously loaded expenses so the dashboard will show only the active month
-                            expenses.clear()
                             coroutineScope {
                                 val monthToUse = currentMonth.value ?: java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1
                                 val yearToUse = currentYear.value ?: java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
@@ -345,42 +294,29 @@ class AppViewModel : ViewModel() {
                                     )
                                 }
 
-                                val catResponse = catDeferred.await()
-                                if (catResponse.isSuccessful) {
-                                    val catBody = catResponse.body()
-                                    if (catBody != null && catBody.status) {
-                                        categoryBudgetsFromApi.value = catBody.categories
-                                        catBody.categories.forEach { c ->
-                                            if (!categoryBudgets.containsKey(c.name)) {
-                                                categoryBudgets[c.name] = mutableStateOf(c.budget.toDouble())
-                                            } else {
-                                                categoryBudgets[c.name]?.value = c.budget.toDouble()
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Log.e("FAMILY_SUMMARY", "getExpenseCategories failed code=${catResponse.code()}")
+                                val categories = catDeferred.await().body()?.takeIf { it.status }?.categories
+                                val rows = expDeferred.await().body()?.takeIf { it.status }?.expenses
+                                if (categories != null) {
+                                    categoryBudgetsFromApi.value = categories
+                                    categoryBudgets.clear()
+                                    categories.forEach { c -> categoryBudgets[c.name] = mutableStateOf(c.budget.toDouble()) }
                                 }
-
-                                val expResponse = expDeferred.await()
-                                if (expResponse.isSuccessful) {
-                                    val expBody = expResponse.body()
-                                    if (expBody != null && expBody.status) {
-                                        setExpensesFromBackend(expBody.expenses)
-                                    }
-                                } else {
-                                    Log.e("FAMILY_SUMMARY", "getExpenses failed code=${expResponse.code()}")
+                                if (rows != null) setExpensesFromBackend(rows)
+                                if (categories == null || rows == null) {
+                                    familySummaryError.value = "Some monthly details could not be refreshed."
                                 }
                             }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
-                            Log.e("FAMILY_SUMMARY", "Error fetching categories/expenses", e)
+                            familySummaryError.value = "Could not refresh categories and expenses."
                         }
-
-                        familySummaryError.value = null
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                familySummaryError.value = "Network error while loading summary."
+                familySummaryError.value = "Could not load this month’s summary."
                 Log.e("FAMILY_SUMMARY", "Exception fetching family summary: ${e.message}", e)
             } finally {
                 isLoadingFamilySummary.value = false
@@ -394,21 +330,12 @@ class AppViewModel : ViewModel() {
 
     fun addExpense(expense: Expense) {
         expenses.add(expense)
-        Log.d("EXPENSE_API", "addExpense called: id=${expense.id} memberId=${expense.memberId} amount=${expense.amount}")
 
         // ✅ If this expense belongs to a member, keep their "spent" in sync
         val memberId = expense.memberId
         if (memberId != null) {
             val delta = expense.amount.toInt()
             if (delta != 0) {
-                // Synchronously update members map so UI reacts immediately
-                _members.update { current ->
-                    val m = current[memberId]
-                    if (m != null) {
-                        current + (memberId to m.copy(spent = (m.spent + delta)))
-                    } else current
-                }
-
                 updateMemberSpentDelta(memberId, delta)
 
                 // Also update the currently selected / loaded member details so UI updates immediately
@@ -416,7 +343,7 @@ class AppViewModel : ViewModel() {
                 val current = _memberDetails.value
                 if (memberIdInt != null && current != null && current.member_id == memberIdInt) {
                     val newTotalSpent = current.total_spent + delta
-                    val newRemaining = (current.allocated_budget - newTotalSpent).coerceAtLeast(0)
+                    val newRemaining = current.allocated_budget - newTotalSpent
                     // create a new copy of the DTO with updated totals
                     _memberDetails.value = current.copy(
                         total_spent = newTotalSpent,
@@ -466,9 +393,6 @@ class AppViewModel : ViewModel() {
         monthlyBudget.value = value
     }
 
-    fun updateCategoryBudget(category: String, amount: Double) {
-        categoryBudgets[category]?.value = amount
-    }
 
     // -------------------------------------------------------------------------
     // COMPUTED VALUES
@@ -576,6 +500,7 @@ class AppViewModel : ViewModel() {
                 val response = ApiClient.authApi.updateMember(
                     authHeader = "Bearer $token",
                     request = UpdateMemberRequest(
+                        month = currentMonth.value, year = currentYear.value,
                         member_id = numericId,
                         name = currentMember.name,
                         allocated_budget = newBudget,
@@ -622,6 +547,7 @@ class AppViewModel : ViewModel() {
                 val response = ApiClient.authApi.updateMember(
                     authHeader = "Bearer $token",
                     request = UpdateMemberRequest(
+                        month = currentMonth.value, year = currentYear.value,
                         member_id = numericId,
                         name = newName.ifBlank { current.name },
                         allocated_budget = current.allocated,
@@ -685,8 +611,15 @@ class AppViewModel : ViewModel() {
         }
     }
 
+    private var memberRequest: Job? = null
+
     fun fetchMemberDetails(memberId: Int) {
-        viewModelScope.launch {
+        memberRequest?.cancel()
+        if (_memberDetails.value?.member_id != memberId) {
+            _memberDetails.value = null
+            _loadedMemberExpenses.value = emptyList()
+        }
+        memberRequest = viewModelScope.launch {
             val token = UserSession.token
             if (token.isNullOrBlank()) {
                 _memberDetails.value = null
@@ -696,7 +629,7 @@ class AppViewModel : ViewModel() {
             try {
                 val response = ApiClient.authApi.getMemberDetails(
                     authHeader = "Bearer $token",
-                    memberId = memberId
+                    memberId = memberId, month = currentMonth.value, year = currentYear.value
                 )
 
                 if (response.isSuccessful && response.body()?.status == true) {
@@ -736,25 +669,8 @@ class AppViewModel : ViewModel() {
                         Log.e("MEMBER_API", "Error updating members map from member details", ex)
                     }
 
-                    // Also populate loadedMemberExpenses with converted Expense models from this API
-                    try {
-                        val mapped = body.expenses.map { dto ->
-                            Expense(
-                                id = dto.id.toString(),
-                                memberId = dto.member_id?.toString(),
-                                name = dto.name,
-                                category = dto.category,
-                                amount = dto.amount,
-                                date = null
-                            )
-                        }
-                        _loadedMemberExpenses.value = mapped
-                    } catch (ex: Exception) {
-                        Log.e("MEMBER_API", "Could not map loaded member expenses", ex)
-                    }
-
-                    // ✅ 2) Update expenses list FROM BACKEND
-                    setExpensesFromBackend(body.expenses)
+                    // A single member response must never replace the household's monthly list.
+                    _loadedMemberExpenses.value = body.expenses.map { it.toExpense() }
 
                 } else {
                     Log.e("MEMBER_API", "Failed: ${response.code()}")
@@ -780,6 +696,7 @@ class AppViewModel : ViewModel() {
                 val response = ApiClient.authApi.updateMember(
                     authHeader = "Bearer $token",
                     request = UpdateMemberRequest(
+                        month = currentMonth.value, year = currentYear.value,
                         member_id = memberId,
                         name = current.name,
                         allocated_budget = newBudget,
@@ -842,7 +759,7 @@ class AppViewModel : ViewModel() {
                     year = yearToUse
                 )
                  if (response.isSuccessful) {
-                     response.body()?.expenses?.let { backendExpenses ->
+                     response.body()?.takeIf { it.status }?.expenses?.let { backendExpenses ->
                          setExpensesFromBackend(backendExpenses)
                          Log.d("EXPENSE_API", "Expenses synced. Count=${backendExpenses.size}")
                      }
@@ -887,7 +804,7 @@ class AppViewModel : ViewModel() {
             }
 
             try {
-                val summaryResponse = ApiClient.authApi.getFamilySummary(authHeader = "Bearer $token")
+                val summaryResponse = ApiClient.authApi.getFamilySummary("Bearer $token", currentMonth.value, currentYear.value)
                 if (!summaryResponse.isSuccessful) {
                     Log.e("MEMBER_API", "Failed to get family summary: ${summaryResponse.code()}")
                     return@launch
@@ -899,24 +816,8 @@ class AppViewModel : ViewModel() {
                     return@launch
                 }
 
-                // Find member with matching user_id
-                val found = summaryBody.family_members.find { it.user_id == userId }
-                var memberIdToUse: Int? = null
-                if (found != null) {
-                    memberIdToUse = found.member_id
-                    Log.d("MEMBER_API", "Found member_id=$memberIdToUse for user_id=$userId")
-                } else {
-                    // fallback: match by name if available in session
-                    val loggedInName = UserSession.fullName
-                    if (!loggedInName.isNullOrBlank()) {
-                        val byName = summaryBody.family_members.find { it.name.equals(loggedInName, ignoreCase = true) }
-                        if (byName != null) {
-                            memberIdToUse = byName.member_id
-                            Log.d("MEMBER_API", "Found member_id by name=$memberIdToUse for name=$loggedInName")
-                        }
-                    }
-                }
-
+                // Account IDs and family member IDs are different. Names are not unique.
+                val memberIdToUse = summaryBody.family_members.singleOrNull { it.user_id == userId }?.member_id
                 if (memberIdToUse != null) {
                     fetchMemberDetails(memberIdToUse)
                 } else {
@@ -957,21 +858,12 @@ class AppViewModel : ViewModel() {
                     userProfileError.value = "Failed to load user profile: ${response.code()}"
                 }
             } catch (e: Exception) {
-                userProfileError.value = "Network error: ${e.localizedMessage ?: e.message}"
+                userProfileError.value = "Unable to load saved information."
                 Log.e("USER_API", "Exception fetching user profile", e)
             } finally {
                 isLoadingUserProfile.value = false
             }
         }
     }
-
-    /**
-     * Call whenever a new login succeeds to avoid sharing prior session state.
-     */
-    fun onNewUserSession() {
-        clearAllData()
-    }
-
-
 
 }

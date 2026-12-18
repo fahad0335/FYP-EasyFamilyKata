@@ -118,15 +118,15 @@ fun InsightsScreen(
                 // --- Replaced section starts here: new 4 cards per design ---
                 item {
                     // Gather categories from ViewModel (assumed available)
-                    val categories: List<ExpenseCategoryDto> = appViewModel.categoryBudgetsFromApi.value
+                    val categories: List<ExpenseCategoryDto> = appViewModel.categoryBudgetsFromApi.value.filter { it.budget > 0 }
 
                     // Computed counts and health
                     val onTrackCount = categories.count { it.spent.toFloat() / it.budget.toFloat().coerceAtLeast(1f) < 0.8f }
                     val watchOutCount = categories.count {
                         val pct = it.spent.toFloat() / it.budget.toFloat().coerceAtLeast(1f)
-                        pct >= 0.8f && pct < 1.0f
+                        pct >= 0.8f && pct <= 1.0f
                     }
-                    val overCount = categories.count { it.spent >= it.budget }
+                    val overCount = categories.count { it.spent > it.budget }
 
                     val healthScore: Int = run {
                         if (categories.isEmpty()) return@run 0
@@ -137,6 +137,7 @@ fun InsightsScreen(
                     }
 
                     val healthLabel = when {
+                        categories.isEmpty() -> "No category limits"
                         healthScore >= 80 -> "Excellent"
                         healthScore >= 60 -> "Good"
                         healthScore >= 40 -> "Fair"
@@ -190,7 +191,7 @@ fun InsightsScreen(
                                 // Center text overlay
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(text = "$healthScore", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = healthColor)
+                                        Text(text = if (categories.isEmpty()) "–" else "$healthScore", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = healthColor)
                                         Text(text = "/ 100", fontSize = 10.sp, color = Color(0xFF6B7280))
                                     }
                                 }
@@ -202,11 +203,10 @@ fun InsightsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(text = healthLabel, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = healthColor)
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Text(text = "$onTrackCount of ${categories.size} categories within budget.", fontSize = 12.sp, color = Color(0xFF6B7280))
+                                Text(text = "${onTrackCount + watchOutCount} of ${categories.size} within budget. Score shows the average percentage left.", fontSize = 12.sp, color = Color(0xFF6B7280))
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // Pills row (simple Row; will overflow to next line if space allows)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (onTrackCount > 0) {
                                         Box(modifier = Modifier
                                             .background(Color(0xFFE8F5E9), RoundedCornerShape(20.dp))
@@ -247,8 +247,9 @@ fun InsightsScreen(
 
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     categories.forEach { cat ->
-                                        val progress = if (cat.budget > 0) (cat.spent.toFloat() / cat.budget.toFloat()).coerceIn(0f, 1f) else 1f
+                                        val progress = if (cat.budget > 0) (cat.spent.toFloat() / cat.budget.toFloat()).coerceIn(0f, 1f) else 0f
                                         val barColor = when {
+                                            cat.budget <= 0 -> SubtitleText
                                             progress < 0.5f -> Color(0xFF4CAF50)
                                             progress < 0.8f -> Color(0xFF4CAF50)
                                             progress < 1.0f -> Color(0xFFFF9800)
@@ -270,7 +271,7 @@ fun InsightsScreen(
 
                                             Spacer(modifier = Modifier.width(8.dp))
 
-                                            Text(text = "${(progress * 100).toInt()}%", fontSize = 11.sp, color = barColor, modifier = Modifier.width(30.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                                            Text(text = if (cat.budget > 0) "${(cat.spent * 100L / cat.budget)}%" else "No limit", fontSize = 11.sp, color = barColor, modifier = Modifier.width(56.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End)
 
                                             Spacer(modifier = Modifier.width(8.dp))
 
@@ -285,108 +286,7 @@ fun InsightsScreen(
 
                 item { Spacer(modifier = Modifier.height(14.dp)) }
 
-                // SECTION 3 — Next Month Forecast Card
-                item {
-                    val categories: List<ExpenseCategoryDto> = appViewModel.categoryBudgetsFromApi.value
-                     HomeStyleCard(modifier = Modifier.fillMaxWidth(), shapeRadius = 16.dp) {
-                         Column(modifier = Modifier.fillMaxWidth()) {
-                             Text(text = "Next month forecast", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MainText)
-                             Spacer(modifier = Modifier.height(12.dp))
-
-                             categories.forEachIndexed { index, cat ->
-                                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    // Icon box
-                                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(
-                                        // simple trend: predicted < budget -> decreasing, > budget -> increasing, else stable
-                                        run {
-                                            val predicted = (cat.budget * 0.95f).toInt()
-                                            when {
-                                                predicted < cat.budget -> Color(0xFFE8F5E9)
-                                                predicted > cat.budget -> Color(0xFFFFF3E0)
-                                                else -> Color(0xFFE3F2FD)
-                                            }
-                                        }
-                                    ), contentAlignment = Alignment.Center) {
-                                        Text(text = cat.icon, fontSize = 15.sp)
-                                    }
-
-                                    Spacer(modifier = Modifier.width(10.dp))
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(text = cat.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MainText)
-                                        Text(text = "Current: Rs ${formatAmount(cat.budget.toDouble())}", fontSize = 11.sp, color = Color(0xFF6B7280))
-                                    }
-
-                                    // Right predicted column
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        val predicted = (cat.budget * 0.95f).toInt()
-                                        val predColor = when {
-                                            predicted < cat.budget -> Color(0xFF2E7D32)
-                                            predicted > cat.budget -> Color(0xFFC62828)
-                                            else -> Color(0xFF1565C0)
-                                        }
-
-                                        Text(text = "Rs ${formatAmount(predicted.toDouble())}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = predColor)
-                                        Spacer(modifier = Modifier.height(6.dp))
-
-                                        // Badge
-                                        val (badgeText, badgeBg, badgeTextColor) = when {
-                                            predicted < cat.budget -> Triple("↓ Optimize", Color(0xFFE8F5E9), Color(0xFF2E7D32))
-                                            predicted > cat.budget -> Triple("↑ Increasing", Color(0xFFFFEBEE), Color(0xFFC62828))
-                                            else -> Triple("→ Stable", Color(0xFFE3F2FD), Color(0xFF1565C0))
-                                        }
-
-                                        Box(modifier = Modifier.background(badgeBg, RoundedCornerShape(10.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                                            Text(text = badgeText, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = badgeTextColor)
-                                        }
-                                    }
-                                }
-
-                                if (index < categories.size - 1) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    HorizontalDivider(color = Color(0xFFF0F0F0), thickness = 0.5.dp)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item { Spacer(modifier = Modifier.height(14.dp)) }
-
-                // SECTION 4 — Smart Tips (restyled)
-                item {
-                    HomeStyleCard(modifier = Modifier.fillMaxWidth(), shapeRadius = 16.dp) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(text = "Smart tips", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MainText)
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            val tips = listOf(
-                                Pair("🧾", Pair("Log expenses regularly", "Consistently adding expenses helps FamFin AI give better predictions and alerts about overspending.")),
-                                Pair("🎯", Pair("Prioritise essentials", "Try to keep Food, Bills, and Education within their budgets before spending on Entertainment or Shopping.")),
-                                Pair("📉", Pair("Spot patterns", "If a category is overspent every month, adjust its budget or change habits in that area."))
-                            )
-
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                tips.forEach { tip ->
-                                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Box(modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFFFFF8E1)), contentAlignment = Alignment.Center) {
-                                            Text(text = tip.first, fontSize = 18.sp)
-                                        }
-
-                                        Spacer(modifier = Modifier.width(12.dp))
-
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(text = tip.second.first, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MainText)
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(text = tip.second.second, fontSize = 12.sp, color = Color(0xFF6B7280), lineHeight = 18.sp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
+                item { LocalForecast(appViewModel, appViewModel.expenses, totalBudget) }
                 item { Spacer(modifier = Modifier.height(80.dp)) }
             }
         }
@@ -471,7 +371,7 @@ fun BudgetDonutCard(totalBudget: Double, totalSpent: Double, animateOnAppear: Bo
                     Column(horizontalAlignment = Alignment.End) {
                         Text(text = "Remaining", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
                         val rem = totalBudget - totalSpent
-                        Text(text = "Rs. ${formatAmount(rem.coerceAtLeast(0.0))}", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(text = "Rs. ${formatAmount(rem)}", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
 
@@ -485,7 +385,7 @@ fun BudgetDonutCard(totalBudget: Double, totalSpent: Double, animateOnAppear: Bo
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    Text(text = "${percentInt}% used", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+                    Text(text = if (totalBudget > 0.0) "${(totalSpent * 100 / totalBudget).toLong()}% used" else "No budget", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
                 }
             }
         }
@@ -504,9 +404,9 @@ fun SpendingVsBudgetCard(totalBudget: Double, totalSpent: Double, usedRatio: Dou
 
             // Row 1
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "This Month", fontSize = 14.sp, color = SubtitleText, modifier = Modifier.weight(1f))
+                Text(text = "Spent", fontSize = 14.sp, color = SubtitleText, modifier = Modifier.weight(1f))
                 Text(text = "Rs. ${formatAmount(totalSpent)}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MainText, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                Surface(color = Color(0xFFE3F2FD), shape = RoundedCornerShape(20.dp)) { Text(text = "${(usedRatio*100).roundToInt()}% of budget", fontSize = 12.sp, color = PrimaryBlue, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) }
+                Surface(color = Color(0xFFE3F2FD), shape = RoundedCornerShape(20.dp)) { Text(text = if (totalBudget > 0.0) "${(usedRatio*100).toLong()}% of budget" else "No limit", fontSize = 12.sp, color = PrimaryBlue, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -517,7 +417,7 @@ fun SpendingVsBudgetCard(totalBudget: Double, totalSpent: Double, usedRatio: Dou
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(text = "Budget", fontSize = 14.sp, color = SubtitleText, modifier = Modifier.weight(1f))
                 Text(text = "Rs. ${formatAmount(totalBudget)}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MainText, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                Surface(color = Color(0xFFE8F5E9), shape = RoundedCornerShape(20.dp)) { Text(text = "${(100 - (usedRatio*100)).roundToInt()}% remaining", fontSize = 12.sp, color = Color(0xFF2E7D32), modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) }
+                Surface(color = Color(0xFFE8F5E9), shape = RoundedCornerShape(20.dp)) { Text(text = when { totalBudget <= 0.0 -> "No limit"; usedRatio > 1 -> "Over budget"; else -> "${(100 - (usedRatio*100)).roundToInt()}% remaining" }, fontSize = 12.sp, color = Color(0xFF2E7D32), modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) }
             }
         }
     }
